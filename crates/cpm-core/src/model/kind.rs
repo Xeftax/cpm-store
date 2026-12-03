@@ -67,6 +67,8 @@ pub enum Direction {
     Out,
 }
 
+// ---- Wire conversions (scope S): serde route + typed accessor contract ----
+
 impl From<String> for Direction {
     fn from(s: String) -> Self {
         Self::parse(&s)
@@ -91,6 +93,14 @@ impl Direction {
         } else {
             Self::In
         }
+    }
+}
+
+// Scope S type, so no `wire_enum!` to generate it: the accessor contract is
+// implemented by hand next to the type it serves.
+impl super::wire::WireParse for Direction {
+    fn parse_wire(s: &str) -> Self {
+        Self::parse(s)
     }
 }
 
