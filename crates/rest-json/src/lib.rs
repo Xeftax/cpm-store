@@ -44,7 +44,7 @@ use syn::{Attribute, Ident, Item, LitStr, Type, parse_macro_input};
 mod case;
 mod policy;
 
-use case::RenameRule;
+use case::{IdentKind, RenameRule};
 use policy::Policy;
 
 // ==== Proc-macro entry point ====
@@ -75,7 +75,7 @@ fn expand(policy: Policy, mut item: Item) -> syn::Result<proc_macro2::TokenStrea
                     &mut field.attrs,
                     field.ident.as_ref(),
                     Some(&field.ty),
-                    false,
+                    IdentKind::Field,
                 );
             }
         }
@@ -87,7 +87,7 @@ fn expand(policy: Policy, mut item: Item) -> syn::Result<proc_macro2::TokenStrea
                     &mut variant.attrs,
                     Some(&variant.ident),
                     None,
-                    true,
+                    IdentKind::Variant,
                 );
                 for field in variant.fields.iter_mut() {
                     process_member(
@@ -95,7 +95,7 @@ fn expand(policy: Policy, mut item: Item) -> syn::Result<proc_macro2::TokenStrea
                         &mut field.attrs,
                         field.ident.as_ref(),
                         Some(&field.ty),
-                        false,
+                        IdentKind::Field,
                     );
                 }
             }
@@ -224,7 +224,7 @@ fn process_member(
     attrs: &mut Vec<Attribute>,
     ident: Option<&Ident>,
     ty: Option<&Type>,
-    is_variant: bool,
+    kind: IdentKind,
 ) {
     let (has_rename, has_skip, has_flatten) = member_serde_flags(attrs);
     if let Some(ident) = ident {
@@ -235,8 +235,8 @@ fn process_member(
                 let lit = LitStr::new(wire, ident.span());
                 attrs.push(syn::parse_quote!(#[serde(rename = #lit)]));
             } else if let Some(rule) = policy.rename_all {
-                let plain = rule.apply_plain(&id, is_variant);
-                let acronym = rule.apply_acronyms(&id, is_variant, &policy.acronyms);
+                let plain = rule.apply_plain(&id, kind);
+                let acronym = rule.apply_acronyms(&id, kind, &policy.acronyms);
                 if acronym != plain {
                     let lit = LitStr::new(&acronym, ident.span());
                     attrs.push(syn::parse_quote!(#[serde(rename = #lit)]));
@@ -244,7 +244,12 @@ fn process_member(
             }
         }
     }
-    if policy.skip_none && !is_variant && !has_skip && !has_flatten && ty.is_some_and(is_option) {
+    if policy.skip_none
+        && kind == IdentKind::Field
+        && !has_skip
+        && !has_flatten
+        && ty.is_some_and(is_option)
+    {
         attrs.push(syn::parse_quote!(#[serde(skip_serializing_if = "Option::is_none")]));
     }
 }
@@ -278,11 +283,18 @@ fn is_option(ty: &Type) -> bool {
     match ty {
         // Look through references: `&Option<T>` fields are Option fields too.
         Type::Reference(reference) => is_option(&reference.elem),
-        Type::Path(type_path) if type_path.qself.is_none() => type_path
+        Type::Path(type_path) => path_is_option(type_path),
+        _ => false,
+    }
+}
+
+/// `true` for a plain `Option<...>` path (`qself` is the `<T as Trait>::Assoc`
+/// form, never an `Option` field type).
+fn path_is_option(type_path: &syn::TypePath) -> bool {
+    type_path.qself.is_none()
+        && type_path
             .path
             .segments
             .last()
-            .is_some_and(|seg: &syn::PathSegment| seg.ident == "Option"),
-        _ => false,
-    }
+            .is_some_and(|seg: &syn::PathSegment| seg.ident == "Option")
 }
