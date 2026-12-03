@@ -13,11 +13,35 @@ use cpm_core::ports::{
 };
 
 // ==== MockHost state ====
+
+/// In-memory host: messages keyed by local id, objectId mappings and the sync
+/// blob (ADR D3). Both tables are keyed by their typed id, so the removal below
+/// is one shared helper.
 #[derive(Default)]
 struct MockHost {
-    messages: Mutex<HashMap<String, StoredMessage>>,
-    mapping: Mutex<HashMap<String, String>>,
+    messages: Mutex<HashMap<LocalId, StoredMessage>>,
+    mapping: Mutex<HashMap<ObjectId, LocalId>>,
     sync: Mutex<Option<SyncState>>,
+}
+
+// ---- Shared table access: one lookup, one removal, both tables ----
+
+/// Removes `key` from the table behind `map`; an absent key is a no-op (the
+/// ports treat a repeated removal as a success).
+fn remove_key<K: std::hash::Hash + Eq, V>(
+    map: &Mutex<HashMap<K, V>>,
+    key: &K,
+) -> Result<(), CpmError> {
+    map.lock().unwrap().remove(key);
+    Ok(())
+}
+
+/// Reads the entry stored under `key` in the table behind `map`.
+fn lookup<K: std::hash::Hash + Eq, V: Clone>(
+    map: &Mutex<HashMap<K, V>>,
+    key: &K,
+) -> Result<Option<V>, CpmError> {
+    Ok(map.lock().unwrap().get(key).cloned())
 }
 
 #[async_trait]
@@ -30,7 +54,7 @@ impl MessageStorage for MockHost {
         payload: &[u8],
     ) -> Result<(), CpmError> {
         self.messages.lock().unwrap().insert(
-            local_id.as_str().to_owned(),
+            local_id.clone(),
             StoredMessage {
                 object: object.clone(),
                 payload: payload.to_vec(),
@@ -40,45 +64,27 @@ impl MessageStorage for MockHost {
     }
 
     async fn get_message(&self, local_id: &LocalId) -> Result<Option<StoredMessage>, CpmError> {
-        Ok(self
-            .messages
-            .lock()
-            .unwrap()
-            .get(local_id.as_str())
-            .cloned())
+        lookup(&self.messages, local_id)
     }
 
     async fn list_messages(&self) -> Result<Vec<LocalId>, CpmError> {
-        Ok(self
-            .messages
-            .lock()
-            .unwrap()
-            .keys()
-            .map(|k: &String| LocalId::new(k.clone()))
-            .collect())
+        Ok(self.messages.lock().unwrap().keys().cloned().collect())
     }
 
-    // review: ignore duplicate-fn-bodies — lock+remove+Ok(()), same normalized shape as remove_mapping (different fields).
     async fn delete_message(&self, local_id: &LocalId) -> Result<(), CpmError> {
-        self.messages.lock().unwrap().remove(local_id.as_str());
-        Ok(())
+        remove_key(&self.messages, local_id)
     }
 
     async fn set_mapping(&self, object_id: &ObjectId, local_id: &LocalId) -> Result<(), CpmError> {
         self.mapping
             .lock()
             .unwrap()
-            .insert(object_id.as_str().to_owned(), local_id.as_str().to_owned());
+            .insert(object_id.clone(), local_id.clone());
         Ok(())
     }
 
     async fn local_id_for(&self, object_id: &ObjectId) -> Result<Option<LocalId>, CpmError> {
-        Ok(self
-            .mapping
-            .lock()
-            .unwrap()
-            .get(object_id.as_str())
-            .map(|s: &String| LocalId::new(s.clone())))
+        lookup(&self.mapping, object_id)
     }
 
     async fn object_id_for(&self, local_id: &LocalId) -> Result<Option<ObjectId>, CpmError> {
@@ -87,14 +93,12 @@ impl MessageStorage for MockHost {
             .lock()
             .unwrap()
             .iter()
-            .find(|(_, v): &(&String, &String)| v.as_str() == local_id.as_str())
-            .map(|(k, _): (&String, &String)| ObjectId::new(k.clone())))
+            .find(|(_, v): &(&ObjectId, &LocalId)| *v == local_id)
+            .map(|(k, _): (&ObjectId, &LocalId)| k.clone()))
     }
 
-    // review: ignore duplicate-fn-bodies — see delete_message.
     async fn remove_mapping(&self, object_id: &ObjectId) -> Result<(), CpmError> {
-        self.mapping.lock().unwrap().remove(object_id.as_str());
-        Ok(())
+        remove_key(&self.mapping, object_id)
     }
 }
 

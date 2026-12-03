@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use super::flags::FlagList;
 use super::folder::{ObjectReferenceList, Reference};
 use super::imdn::ImdnInfo;
+use super::wire_kind_keyed;
 
 // ==== Enumerations (REST-NMS §5.3.3) ====
 
@@ -203,57 +204,47 @@ struct RequestErrorBody {
     variables: Option<Vec<String>>,
 }
 
-// RequestError is wrapped under its kind key (policyException/serviceException):
-// a shape not expressible with a derive + field attributes (known-patterns when_not_applicable).
-// review: ignore manual-serde-impl
-impl Serialize for RequestError {
-    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        use serde::ser::SerializeMap;
-        let mut map = serializer.serialize_map(Some(1))?;
-        let kind = match self.kind {
-            RequestErrorKind::Policy => "policyException",
-            RequestErrorKind::Service => "serviceException",
-        };
-        map.serialize_entry(
+impl RequestError {
+    /// Borrowed wire body, wrapped by the generated `Serialize` under the key
+    /// derived from [`RequestError::kind`].
+    fn wire_ref(&self) -> RequestErrorBodyRef<'_> {
+        RequestErrorBodyRef {
+            message_id: &self.message_id,
+            text: &self.text,
+            variables: &self.variables,
+        }
+    }
+
+    /// Builds the exception from its kind and the raw body found under that
+    /// kind key (the shape differs from the internal one: a `Helper` is
+    /// justified here).
+    fn from_owned(
+        kind: RequestErrorKind,
+        body: serde_json::Value,
+    ) -> Result<Self, serde_json::Error> {
+        let body: RequestErrorBody = serde_json::from_value(body)?;
+        Ok(Self {
             kind,
-            &RequestErrorBodyRef {
-                message_id: &self.message_id,
-                text: &self.text,
-                variables: &self.variables,
-            },
-        )?;
-        map.end()
+            message_id: body.message_id,
+            text: body.text,
+            variables: body.variables,
+        })
     }
 }
 
-// Parse: accepts the wrapped {"requestError": {...}} form and the embedded
-// {"policyException": {...}} form (REST-NMS Appendix D examples), not expressible with a derive.
-// review: ignore manual-serde-impl
-impl<'de> Deserialize<'de> for RequestError {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        use serde::de::Error as _;
-        let v = serde_json::Value::deserialize(deserializer)?;
-        let mut inner = v;
-        if let Some(wrapped) = inner.get("requestError") {
-            inner = wrapped.clone();
-        }
-        let (kind, ex) = if let Some(e) = inner.get("policyException") {
-            (RequestErrorKind::Policy, e.clone())
-        } else if let Some(e) = inner.get("serviceException") {
-            (RequestErrorKind::Service, e.clone())
-        } else {
-            return Err(D::Error::custom(
-                "requestError: expected policyException or serviceException",
-            ));
-        };
-        let ex: RequestErrorBody = serde_json::from_value(ex).map_err(D::Error::custom)?;
-        Ok(RequestError {
-            kind,
-            message_id: ex.message_id,
-            text: ex.text,
-            variables: ex.variables,
-        })
-    }
+// The exception is wrapped under its kind key (policyException /
+// serviceException), and the wrapped {"requestError": {...}} root form of the
+// REST-NMS Appendix D examples is accepted on parse as well.
+wire_kind_keyed! {
+    RequestError, kind RequestErrorKind select kind,
+    table {
+        Policy => "policyException",
+        Service => "serviceException",
+    },
+    unwrap_root: "requestError",
+    wire_ref: wire_ref,
+    from_owned: from_owned,
+    error: "requestError: expected policyException or serviceException"
 }
 
 /// `BulkResponseList` — REST-NMS §5.3.2.34 (JSON root element

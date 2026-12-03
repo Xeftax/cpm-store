@@ -6,110 +6,52 @@
 //! deployments MAY support additional strings (REST-NMS Appendix H note), e.g.
 //! the non-CPM object flags following the `$CPM_*` template of spec §5.3.9.2.
 
-use std::borrow::Cow;
 use std::collections::BTreeSet;
-use std::fmt;
 use std::ops::{Deref, DerefMut};
 
-use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use serde::Deserialize;
 
-// ==== MetadataFlag — REST-NMS Appendix H "Flag Names Table" ====
+use super::wire::strip_leading_backslashes;
+use super::{wire_enum, wire_sorted_map};
 
-/// A metadata flag associated with an object or folder (spec §5.6).
-#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub enum MetadataFlag {
-    /// `\\Seen` — message has been read (spec §5.6).
-    Seen,
-    /// `\\Answered` — message has been answered (spec §5.6).
-    Answered,
-    /// `\\Flagged` — message is flagged for urgent/special attention (spec §5.6).
-    Flagged,
-    /// `\\Deleted` — marked for removal by a later EXPUNGE (spec §5.6).
-    Deleted,
-    /// `\\Draft` — composition not completed (spec §5.6).
-    Draft,
-    /// `\\Recent` — recently arrived in this mailbox (spec §5.6).
-    Recent,
-    /// `$MDNSent` — a disposition notification has been sent (REST-NMS Appendix H).
-    MdnSent,
-    /// `$Forwarded` — message has been forwarded (spec §5.6).
-    Forwarded,
-    /// `\\read-report-sent` — a read receipt has been sent (spec §5.6).
-    ReadReportSent,
-    /// `Archived` — message is archived (spec §5.6).
-    Archived,
+// ==== 1. MetadataFlag — REST-NMS Appendix H "Flag Names Table" ====
+
+wire_enum! {
+    /// A metadata flag associated with an object or folder (spec §5.6).
+    pub enum MetadataFlag {
+        /// `\\Seen` — message has been read (spec §5.6).
+        Seen => "\\Seen",
+        /// `\\Answered` — message has been answered (spec §5.6).
+        Answered => "\\Answered",
+        /// `\\Flagged` — message is flagged for urgent/special attention (spec §5.6).
+        Flagged => "\\Flagged",
+        /// `\\Deleted` — marked for removal by a later EXPUNGE (spec §5.6).
+        Deleted => "\\Deleted",
+        /// `\\Draft` — composition not completed (spec §5.6).
+        Draft => "\\Draft",
+        /// `\\Recent` — recently arrived in this mailbox (spec §5.6).
+        Recent => "\\Recent",
+        /// `$MDNSent` — a disposition notification has been sent (REST-NMS Appendix H).
+        MdnSent => "$MDNSent",
+        /// `$Forwarded` — message has been forwarded (spec §5.6).
+        Forwarded => "$Forwarded",
+        /// `\\read-report-sent` — a read receipt has been sent (spec §5.6).
+        ReadReportSent => "\\read-report-sent",
+        /// `Archived` — message is archived (spec §5.6).
+        Archived => "Archived",
+    }
+    // `Ord`/`PartialOrd` are kept: the flags are a set key (REST-NMS §5.3.2.4).
+    derives: [PartialOrd, Ord],
+    // Leading backslashes are ignored, so a name carrying them (`\\Seen` in
+    // extracted spec text) still maps to `Seen`.
+    normalize: strip_leading_backslashes,
+    catch_all:
     /// Any other flag string, e.g. `$CPM_VVM` or `$CPM_CallLog_EnCall`
-    /// (non-CPM object flag template, spec §5.3.9.2).
-    Keyword(String),
+    /// (non-CPM object flag template, spec §5.3.9.2), kept verbatim.
+    pub Keyword(String),
 }
 
-// ---- Wire mapping : as_str / parse (case-insensitive, REST-NMS §5.3.2.4) ----
-
-impl MetadataFlag {
-    /// The flag name as sent on the wire (JSON string).
-    pub fn as_str(&self) -> Cow<'_, str> {
-        match self {
-            Self::Seen => Cow::Borrowed("\\Seen"),
-            Self::Answered => Cow::Borrowed("\\Answered"),
-            Self::Flagged => Cow::Borrowed("\\Flagged"),
-            Self::Deleted => Cow::Borrowed("\\Deleted"),
-            Self::Draft => Cow::Borrowed("\\Draft"),
-            Self::Recent => Cow::Borrowed("\\Recent"),
-            Self::MdnSent => Cow::Borrowed("$MDNSent"),
-            Self::Forwarded => Cow::Borrowed("$Forwarded"),
-            Self::ReadReportSent => Cow::Borrowed("\\read-report-sent"),
-            Self::Archived => Cow::Borrowed("Archived"),
-            Self::Keyword(k) => Cow::Borrowed(k.as_str()),
-        }
-    }
-
-    /// Parses a flag name, case-insensitively (REST-NMS §5.3.2.4). Leading
-    /// backslashes are ignored so that `\\Seen` and `\\Seen` both map to `Seen`
-    /// (the latter appears in extracted spec text).
-    pub fn parse(name: &str) -> Self {
-        match name.trim_start_matches('\\').to_ascii_lowercase().as_str() {
-            "seen" => Self::Seen,
-            "answered" => Self::Answered,
-            "flagged" => Self::Flagged,
-            "deleted" => Self::Deleted,
-            "draft" => Self::Draft,
-            "recent" => Self::Recent,
-            "$mdnsent" => Self::MdnSent,
-            "$forwarded" => Self::Forwarded,
-            "read-report-sent" => Self::ReadReportSent,
-            "archived" => Self::Archived,
-            _ => Self::Keyword(name.to_owned()),
-        }
-    }
-}
-
-impl fmt::Display for MetadataFlag {
-    // Display::fmt and Serialize::serialize both delegate to as_str() (two traits, not factorizable).
-    // review: ignore duplicate-fn-bodies
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.as_str())
-    }
-}
-
-// Enum with custom variant mapping (wire strings via as_str/parse,
-// REST-NMS Appendix H): a derive cannot express it.
-// review: ignore manual-serde-impl
-impl Serialize for MetadataFlag {
-    // review: ignore duplicate-fn-bodies — see Display above.
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.serialize_str(&self.as_str())
-    }
-}
-
-// review: ignore manual-serde-impl — same: deserialization via parse (custom variants).
-impl<'de> Deserialize<'de> for MetadataFlag {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let s = String::deserialize(deserializer)?;
-        Ok(Self::parse(&s))
-    }
-}
-
-// ==== FlagList — REST-NMS §5.3.2.4 "Type: FlagList" ====
+// ==== 2. FlagList — REST-NMS §5.3.2.4 "Type: FlagList" ====
 
 /// `FlagList` — REST-NMS §5.3.2.4 "Type: FlagList".
 ///
@@ -176,24 +118,16 @@ impl FlagList {
     }
 }
 
-// ---- Serialization ----
+// ---- Serialization: one key, entries sorted by wire name ----
 
-// Serialize writes the flags sorted by wire name (REST-NMS §5.3.2.4: the order is
-// not preserved); a derive would emit the BTreeSet Ord order of the variants,
-// a transformation not expressible with serde attributes.
-// review: ignore manual-serde-impl
-impl Serialize for FlagList {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        use serde::ser::SerializeMap;
-        let mut flags: Vec<&MetadataFlag> = self.flag.iter().collect();
-        flags.sort_by_key(|f: &&MetadataFlag| f.as_str().into_owned());
-        let mut map = serializer.serialize_map(Some(1))?;
-        map.serialize_entry("flag", &flags)?;
-        map.end()
-    }
-}
+// The order is not preserved on the wire (REST-NMS §5.3.2.4), so the flags are
+// written sorted by flag name rather than in the `Ord` order of the variants.
+wire_sorted_map!(
+    FlagList { field: flag, elem: MetadataFlag, key: "flag" },
+    sort_key: |f: &&MetadataFlag| f.as_str().into_owned()
+);
 
-// ==== Tests ====
+// ==== 3. Tests ====
 
 #[cfg(test)]
 mod tests {
