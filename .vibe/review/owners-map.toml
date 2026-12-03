@@ -11,7 +11,7 @@
 
 [[owner]]
 id = "model-struct-owner"
-description = "Domain model type declarations of cpm-core (struct/enum, pub visibility, derives, fields, macro_rules! factoring of repeated methods, sections)."
+description = "Domain model type declarations of cpm-core (struct/enum, pub visibility, derives, fields, generic helpers vs macro_rules! factoring, wire-brick composition with flatten, sections)."
 paths = ["crates/cpm-core/src/model/**"]
 contains = ["pub struct ", "pub enum "]
 
