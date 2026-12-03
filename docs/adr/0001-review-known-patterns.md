@@ -28,16 +28,23 @@ mechanism, with no false positives that would drown the reviewer.
    occurrences** (`file`, `lines`, `since`) — never what replaced the pattern — so that,
    if the rule evolves, all affected spots can be listed at once and checked that the
    change is justifiable everywhere.
-4. **Safety valve, now gated on the maintainer**: `// review: ignore <rule-id>` is a
+4. **Safety valve, gated on the maintainer**: `// review: ignore <rule-id>` is a
    per-line escape hatch that requires the maintainer's **explicit approval in chat for
    each use** — the justification comes from the maintainer, it is never invented by the
-   agent writing the line. **No valve is authorized today**, and the existing markers
-   (15 in `crates/**`, 4 in `tools/review-check/src/rules/**` at `main @ 34e9a04`) are
-   being removed on branch `refactor/model-wire`: the patterns they hide are fixed, or
-   moved into the `wire.rs` macros, instead of being silenced. A valve added without
-   approval is itself a review defect — a silent false negative, the exact failure mode
-   this mechanism exists to prevent. **Expiration** stays: a rule never hit in N reviews
-   is archived, not blindly deleted.
+   agent writing the line. **No valve is authorized, and none is left in the tree**: the
+   19 markers inherited from `main @ 34e9a04` (15 in `crates/**`, 4 in
+   `tools/review-check/src/rules/**`) are removed on branch `refactor/model-wire` —
+   `2d709a0` for the 15 of `crates/**` (the patterns they hid are fixed, or moved into
+   the `wire.rs` macros, instead of being silenced) and `7ec683c` for the 4 of
+   `tools/review-check/src/rules/**` (the `item_filters!` / `fn_pair_visitor!` macros
+   removed the duplication they silenced). At `f3151ad`, a `review: ignore` grep over
+   `crates/**` and `tools/**` returns only the 3 mechanism/doc mentions
+   (`tools/review-check/src/checker.rs:214` and `:216`,
+   `tools/review-check/src/rules/no_bool_mode_params.rs:9`) — zero marker in any shipped
+   source — and `review-check --all` reports `0 violation(s)` over the 50 `.rs` files. A
+   valve added without approval is itself a review defect — a silent false negative, the
+   exact failure mode this mechanism exists to prevent. **Expiration** stays: a rule
+   never hit in N reviews is archived, not blindly deleted.
 5. **Measure before building**: retrospective grep of the patterns over the whole git
    history (`git log -p --all | grep -E <pattern>`). Done for PR #3: `one_or_many` = 15
    additions / 9 files (recurring class), `struct Helper` = 2 (one-off).
