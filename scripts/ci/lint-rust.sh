@@ -45,6 +45,11 @@ if [[ "$mode" == "--fix" ]]; then
 fi
 
 fmt_status=0
+# `--fix` runs clippy without capturing `$?` (its branch eats the status), so this one
+# starts at 0 too: under `set -u` the final test would otherwise abort with
+# "clippy_status: unbound variable" whenever clippy succeeds, which is every commit on
+# a clean tree. The `--check` branch below assigns it unconditionally.
+clippy_status=0
 cargo fmt --all -- --check || fmt_status=$?
 
 # No `--message-format=github` here: that value is ruff's, cargo's own `--message-format`
