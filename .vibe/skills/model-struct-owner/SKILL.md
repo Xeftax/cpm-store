@@ -79,53 +79,65 @@ PR #3, `crates/cpm-core/src/model/attribute.rs` (`Attribute`, `AttributeList`).
   spec accessors / (de)serialization. PR #3 case: `AttributeList` refactored into 3 sections.
   (Distinct concept from the method factoring below.)
 
-### factoring rule: duplicated methods -> generation
+### factoring rule: duplicated methods -> generic helper first, generation at scale
 
-- RULE: 2+ methods with exactly the same body up to a name/type -> generate them with a
-  declarative `macro_rules!` rather than copy-paste. PR #3 case: `message_context()` /
-  `direction()` = both `first_value(NOM).map(T::parse)` -> macro `typed_attribute!`
-  (2 declaration lines per attribute, doc comment preserved).
-- The macro lives in the type's file (a single entry point); lift it into `mod.rs`
-  only if another module reuses it.
-- Alternative for 10+ cases: a trait `SpecAttribute { const NAME: &'static str; fn parse(&str) -> Self; }`
-  - `fn typed<V: SpecAttribute>(&self) -> Option<V>`. For 2-3 cases, the macro wins (methods
-    are named, discoverable, with doc comments) — do not over-engineer.
+- RULE (maintainer decision on branch `refactor/typed-attr-helper`): 2+ methods with
+  exactly the same body up to a name/type -> prefer a **generic helper** plus **one-line
+  wrappers that keep their own doc comment** (`///` stays local, above the wrapper it
+  documents). Reference case: `typed_attribute!` was DELETED from `attribute.rs`;
+  `message_context()` / `direction()` are now `self.typed("Message-Context")` /
+  `self.typed("Direction")` over one private generic helper
+  `fn typed<V: WireParse>(&self, name: &str) -> Option<V>`. The bodies stay below the
+  `duplicate-fn-bodies` token threshold (`.vibe/review/known-patterns.toml`), so there is
+  no duplication left to generate: no macro, no per-line valve, no finding. A wrapper
+  whose body grows past that threshold is no longer "the same body up to a name" -> move
+  the difference INTO the helper instead of stamping the method.
+- RESERVE `macro_rules!` for generating items at SCALE: structs and impls (e.g.
+  `wire_enum!` in `model/wire.rs`, which declares the enum, `as_str`, `parse`,
+  `Display`, the serde impls and the `WireParse` impl from one table), or 10+
+  near-identical methods where the list of wrappers itself becomes the noise.
+- When a helper parses a value, the parse belongs to the target type: contract
+  `WireParse { fn parse_wire(s: &str) -> Self; }` (`model/wire.rs`). `wire_enum!` emits
+  the impl; a scope S enum written by hand (`Direction`) gets it by hand, next to the
+  type it serves.
+- When a macro IS justified, it lives in the type's file (a single entry point); lift it
+  into `mod.rs` only if another module reuses it.
 
 ### composition rule: shared wire-level core -> flatten, not re-stamping
 
-- RULE: when 2+ structs share a **wire-level core** (the same fields carrying the same
+- RULE: when 2+ structs share **wire-level cores** (the same fields carrying the same
   serde attributes, because the spec section defines them identically), prefer
-  COMPOSITION over macro-stamping: define ONE shared struct and hold it as a field.
-- Reference case (decided with the maintainer): `resourceURL` (mandatory) and `lastModSeq`
-  (optional) are common to REST-NMS §5.3.2.27 `DeletedObject`, §5.3.2.28 `DeletedFolder`,
-  §5.3.2.29 `ChangedObject` and §5.3.2.30 `ChangedFolder` -> one `ChangeCore` in
-  `events.rs`, held as `pub core: ChangeCore` with `#[serde(flatten)]`, plus
-  `impl Deref<Target = ChangeCore>` and a generated constructor.
-- `#[serde(flatten)]` is **wire-transparent**: no `core` key ever reaches the JSON, the
-  parent struct serializes as one flat object (`parentFolder` / `resourceURL` / `name` /
-  `lastModSeq`) and deserializes back to the same value. Do not take this on trust: prove
-  it with one `serde_json::to_value` assertion on the flat object plus a round-trip.
-- DO keep the serde policy on the core struct itself (`#[rest_json(acronyms("URL"))]` on
-  `ChangeCore`): `resource_url` still maps to `resourceURL` and `last_mod_seq` to
-  `lastModSeq` through the flatten, and the core's own `skip_serializing_if` /
-  `deserialize_with` still apply to its members. `rest_json` never adds skip-on-`None` to a
-  flattened field (serde forbids `skip_serializing_if` on `flatten`), so the core keeps
-  that job on its side.
-- DO expose the core through `impl Deref<Target = ChangeCore>` (same all-or-nothing caveat
-  as the newtype rule above, but `Target` is the core struct, not a collection):
-  `changed.last_mod_seq` and `changed.resource_url` work without `.core.`.
-- DO use a macro only for the **per-struct boilerplate**: `event_with_core!` expands the
-  struct declaration, the `#[serde(flatten)]` field, the constructor and the `Deref` impl,
-  one invocation per event type.
-- DON'T use a macro to **re-stamp the identical fields** into every struct: stamping hides
-  the duplication instead of removing it — the wire rule then lives in N expansions (no
+  COMPOSITION over macro-stamping: define ONE shared struct per shared block ("brick")
+  and hold each as a `pub` field with `#[serde(flatten)]`. Multiple flatten fields per
+  struct are fine as long as the bricks have disjoint wire keys.
+- Reference case (decided with the maintainer, final form in `events.rs`):
+  REST-NMS §5.3.2.27-30 share three blocks -> three bricks, all hand-written, NO macro,
+  NO `Deref`, construction by struct literal (all fields `pub`):
+  `ChangeCore { resource_url, last_mod_seq }` (common to all 4 payloads),
+  `ObjectDelta { attributes, correlation_id, correlation_tag }` (DeletedObject,
+  ChangedObject), `ParentFolder { parent_folder }` (ChangedObject, ChangedFolder).
+  E.g. `ChangedObject { #[serde(flatten)] core, #[serde(flatten)] delta, #[serde(flatten)] folder, flags, imdns }`.
+- `#[serde(flatten)]` is **wire-transparent**: no `core`/`delta`/`folder` key ever
+  reaches the JSON, the parent serializes as one flat object and deserializes back to
+  the same value. Do not take this on trust: prove it with one `serde_json::to_value`
+  assertion on the flat object (rejecting any brick key) plus a round-trip.
+- DO keep the serde policy on each brick itself (`#[rest_json(acronyms("URL"))]` on
+  `ChangeCore`): `resource_url` still maps to `resourceURL` through the flatten, and
+  the brick's own `skip_serializing_if` / `deserialize_with` still apply to its
+  members. `rest_json` never adds skip-on-`None` to a flattened field (serde forbids
+  `skip_serializing_if` on `flatten`), so each brick keeps that job on its side.
+- DON'T add `Deref` to a brick when several bricks coexist in one struct: one `Deref`
+  target is arbitrary (`flags`/`name` live at the same level) — access bricks by their
+  named pub field (`changed.core.resource_url`).
+- DON'T use a macro to **re-stamp the identical fields** into every struct, and don't
+  macro the per-struct boilerplate when the structs are this short: stamping hides the
+  duplication instead of removing it — the wire rule then lives in N expansions (no
   single place to change it), and the compiler sees N independent copies that can drift.
-  The `macro_rules!` factoring rule above is unchanged and covers duplicated METHODS;
-  this rule covers duplicated FIELDS.
-- Worth extracting from 3 structs up, or from 2 when the core carries a wire rule worth
-  writing once (an acronym, a `deserialize_with`, a documented optionality). Keep the
-  fields inline when they are only shape-compatible by accident: composition must follow
-  the spec, never a coincidental field list.
+  The factoring rule above covers duplicated METHODS; this rule covers duplicated FIELDS.
+- Worth extracting a brick from 3+ structs up, or from 2 when the block carries a wire
+  rule worth writing once (an acronym, a `deserialize_with`, a documented optionality).
+  Keep fields inline when they are only shape-compatible by accident: composition must
+  follow the spec, never a coincidental field list.
 
 ## Report
 
