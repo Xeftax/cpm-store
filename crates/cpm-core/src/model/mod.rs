@@ -35,7 +35,7 @@ pub(crate) use wire::{wire_enum, wire_kind_keyed, wire_sorted_map};
 pub use attribute::{Attribute, AttributeList};
 pub use events::{
     ChangeCore, ChangedFolder, ChangedObject, DeletedFolder, DeletedObject, Link, NmsEvent,
-    NmsEventList, NmsEventListEnvelope, ResetBox,
+    NmsEventList, NmsEventListEnvelope, ObjectDelta, ParentFolder, ResetBox,
 };
 pub use flags::{FlagList, MetadataFlag};
 pub use folder::{

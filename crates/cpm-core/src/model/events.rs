@@ -5,6 +5,12 @@
 //! (spec §5.5, §6.3.2). The `restartToken` applies to the box as a whole
 //! (REST-NMS §5.1.4.3); `lastModSeq` handles reordering/duplication
 //! (REST-NMS §5.1.4.4); `index` handles loss (REST-NMS §5.1.4.5).
+//!
+//! The four change payloads (§5.3.2.27–§5.3.2.30) are composed from three
+//! wire bricks: [`ChangeCore`], [`ObjectDelta`] and [`ParentFolder`]. Each brick
+//! is one struct holding the elements the spec sections define identically, and
+//! each payload holds its bricks under `#[serde(flatten)]`, so the JSON stays
+//! the single flat object the spec describes.
 
 use rest_json::rest_json;
 use serde::{Deserialize, Serialize};
@@ -24,21 +30,20 @@ pub struct Link {
     pub rel: Option<String>,
 }
 
-// ==== Shared change-event core (REST-NMS §5.3.2.27–§5.3.2.30) ====
-/// Wire-level core of the four change events: REST-NMS §5.3.2.27
+// ==== Wire bricks of the change events (REST-NMS §5.3.2.27–§5.3.2.30) ====
+/// `resourceURL` + `lastModSeq`, the two elements REST-NMS §5.3.2.27
 /// `DeletedObject`, §5.3.2.28 `DeletedFolder`, §5.3.2.29 `ChangedObject` and
-/// §5.3.2.30 `ChangedFolder` define these two elements identically, so they are
-/// written once here and composed into each payload instead of being re-stamped.
+/// §5.3.2.30 `ChangedFolder` define identically. Written once here and
+/// composed into each payload instead of being re-stamped.
 ///
 /// - `resourceURL` (xsd:anyURI, mandatory): URL of the changed resource;
 /// - `lastModSeq` (xsd:unsignedLong, optional): last mod-sequence value
 ///   associated with the resource, i.e. the ordering key of REST-NMS §5.1.4.4
 ///   (a server supporting strict synchronization MUST provide it).
 ///
-/// The core is held as `#[serde(flatten)] pub core: ChangeCore`, which is
-/// wire-transparent: no `core` key ever reaches the JSON, the payload serializes
-/// as one flat object (`resourceURL` / `lastModSeq` next to its own elements)
-/// exactly as §5.3.2.27–§5.3.2.30 describe it.
+/// The wire policy lives on this struct (`#[rest_json(acronyms("URL"))]`, the
+/// `de_u64_or_str` relaxation of the extracted examples), so it applies to
+/// every payload that flattens it.
 #[rest_json(acronyms("URL"))]
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ChangeCore {
@@ -51,87 +56,105 @@ pub struct ChangeCore {
     pub last_mod_seq: Option<u64>,
 }
 
-// ---- event_with_core! ----
-
-/// Declares a change event as the composition of the shared [`ChangeCore`] and
-/// the payload's own elements: the struct (core held under `#[serde(flatten)]`),
-/// the `new(core, ...)` constructor, and `Deref<Target = ChangeCore>` so that
-/// `event.resource_url` / `event.last_mod_seq` read without `.core.`.
+/// `attributes` + `correlationId` + `correlationTag`, the object-level elements
+/// REST-NMS §5.3.2.27 `DeletedObject` and §5.3.2.29 `ChangedObject` define
+/// identically: the delta between the stored object and the notification.
 ///
-/// The macro stamps the per-payload boilerplate only: the extras stay literal
-/// fields of the event, while the wire rule of the shared elements
-/// (`resourceURL` acronym, `lastModSeq` optionality and `de_u64_or_str`) is
-/// declared once, on [`ChangeCore`].
-macro_rules! event_with_core {
-    (
-        $(#[$meta:meta])*
-        $vis:vis struct $name:ident {
-            $( $(#[$fmeta:meta])* $fname:ident : $fty:ty ),* $(,)?
-        }
-    ) => {
-        $(#[$meta])*
-        #[rest_json(acronyms("URL"))]
-        #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-        $vis struct $name {
-            $( $(#[$fmeta])* $fname: $fty, )*
-            /// Elements shared by the four change events (REST-NMS §5.3.2.27–§5.3.2.30),
-            /// merged into this payload's JSON object.
-            #[serde(flatten)]
-            pub core: ChangeCore,
-        }
+/// All three are optional in both sections, hence `Option` + `#[serde(default)]`
+/// (a flatten member is only satisfied by a `default` when the key is absent).
+#[rest_json]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ObjectDelta {
+    /// NMS attributes of the object (`attributes`, REST-NMS §5.3.2.6).
+    #[serde(default)]
+    pub attributes: Option<AttributeList>,
+    /// Correlation identifier of the change (`correlationId`, optional in
+    /// §5.3.2.27/§5.3.2.29).
+    #[serde(default)]
+    pub correlation_id: Option<String>,
+    /// Correlation tag of the change (`correlationTag`, optional in
+    /// §5.3.2.27/§5.3.2.29).
+    #[serde(default)]
+    pub correlation_tag: Option<String>,
+}
 
-        impl $name {
-            /// Builds the payload from the shared [`ChangeCore`] and its own elements.
-            $vis fn new(core: ChangeCore $(, $fname: $fty)*) -> Self {
-                Self { core $(, $fname)* }
-            }
-        }
-
-        impl ::std::ops::Deref for $name {
-            type Target = ChangeCore;
-
-            fn deref(&self) -> &ChangeCore {
-                &self.core
-            }
-        }
-    };
+/// `parentFolder` — the single element REST-NMS §5.3.2.29 `ChangedObject` and
+/// §5.3.2.30 `ChangedFolder` define identically: the URL (xsd:anyURI,
+/// mandatory) of the parent folder of the changed resource.
+#[rest_json]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ParentFolder {
+    /// URL of the parent folder (`parentFolder`, mandatory in §5.3.2.29/§5.3.2.30).
+    pub parent_folder: String,
 }
 
 // ==== Change events (REST-NMS §5.3.2.27–§5.3.2.30) ====
-event_with_core! {
-    /// An object that has been deleted or expired — REST-NMS §5.3.2.27.
-    pub struct DeletedObject {
-        #[serde(default)]
-        attributes: Option<AttributeList>,
-        correlation_id: Option<String>,
-        correlation_tag: Option<String>,
-    }
+/// An object that has been deleted or expired — REST-NMS §5.3.2.27.
+///
+/// Composed of [`ChangeCore`] and [`ObjectDelta`], both flattened: the JSON is
+/// one flat object (`resourceURL`, `lastModSeq`, `attributes`, `correlationId`,
+/// `correlationTag`), never `{"core": ...}` / `{"delta": ...}`.
+#[rest_json(acronyms("URL"))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeletedObject {
+    /// Elements shared by the four change events (REST-NMS §5.3.2.27–§5.3.2.30).
+    #[serde(flatten)]
+    pub core: ChangeCore,
+    /// Object-level change elements (REST-NMS §5.3.2.27/§5.3.2.29).
+    #[serde(flatten)]
+    pub delta: ObjectDelta,
 }
 
-event_with_core! {
-    /// A folder that has been deleted or expired — REST-NMS §5.3.2.28.
-    pub struct DeletedFolder {}
+/// A folder that has been deleted or expired — REST-NMS §5.3.2.28.
+///
+/// Composed of [`ChangeCore`] only, flattened: `{"resourceURL": ..., "lastModSeq": ...}`.
+#[rest_json(acronyms("URL"))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeletedFolder {
+    /// Elements shared by the four change events (REST-NMS §5.3.2.27–§5.3.2.30).
+    #[serde(flatten)]
+    pub core: ChangeCore,
 }
 
-event_with_core! {
-    /// A new or changed object — REST-NMS §5.3.2.29. Object creation is reported
-    /// with a `changedObject` event (REST-NMS §5.3.2 "Type: NmsEvent").
-    pub struct ChangedObject {
-        parent_folder: String,
-        flags: FlagList,
-        imdns: Option<ImdnList>,
-        attributes: Option<AttributeList>,
-        correlation_id: Option<String>,
-        correlation_tag: Option<String>,
-    }
+/// A new or changed object — REST-NMS §5.3.2.29. Object creation is reported
+/// with a `changedObject` event (REST-NMS §5.3.2 "Type: NmsEvent").
+///
+/// Composed of [`ChangeCore`], [`ObjectDelta`] and [`ParentFolder`], all
+/// flattened, plus the payload's own `flags` and `imdns`: the JSON is one flat
+/// object, with no `core` / `delta` / `folder` key.
+#[rest_json(acronyms("URL"))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChangedObject {
+    /// Elements shared by the four change events (REST-NMS §5.3.2.27–§5.3.2.30).
+    #[serde(flatten)]
+    pub core: ChangeCore,
+    /// Object-level change elements (REST-NMS §5.3.2.27/§5.3.2.29).
+    #[serde(flatten)]
+    pub delta: ObjectDelta,
+    /// Parent folder of the changed object (REST-NMS §5.3.2.29/§5.3.2.30).
+    #[serde(flatten)]
+    pub folder: ParentFolder,
+    /// Flags of the object (REST-NMS §5.3.2.4), mandatory in §5.3.2.29.
+    pub flags: FlagList,
+    /// IMDNs attached to the object (REST-NMS §5.3.2.37), optional in §5.3.2.29.
+    pub imdns: Option<ImdnList>,
 }
 
-event_with_core! {
-    /// A new or changed folder — REST-NMS §5.3.2.30.
-    pub struct ChangedFolder {
-        parent_folder: String,
-        name: String,
-    }
+/// A new or changed folder — REST-NMS §5.3.2.30.
+///
+/// Composed of [`ChangeCore`] and [`ParentFolder`], both flattened, plus the
+/// payload's own `name`: the JSON is one flat object, with no `core` / `folder` key.
+#[rest_json(acronyms("URL"))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChangedFolder {
+    /// Elements shared by the four change events (REST-NMS §5.3.2.27–§5.3.2.30).
+    #[serde(flatten)]
+    pub core: ChangeCore,
+    /// Parent folder of the changed folder (REST-NMS §5.3.2.29/§5.3.2.30).
+    #[serde(flatten)]
+    pub folder: ParentFolder,
+    /// Display name of the folder (`name`, mandatory in §5.3.2.30).
+    pub name: String,
 }
 
 /// Box reset — REST-NMS §5.3.2 "Type: ResetBox" (empty type; the client MUST re-run a
@@ -182,22 +205,55 @@ pub struct NmsEventListEnvelope {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::model::{Attribute, MetadataFlag};
+
+    /// Asserts that a composed payload reached the wire as ONE flat object equal
+    /// to `expected` (all elements at the top level, no brick key), and that the
+    /// same object parses back to the same value.
+    fn assert_flat_and_round_trips<T>(value: T, expected: serde_json::Value)
+    where
+        T: Serialize + serde::de::DeserializeOwned + PartialEq + std::fmt::Debug,
+    {
+        let wire = serde_json::to_value(&value).unwrap();
+        assert_eq!(wire, expected);
+        for brick in ["core", "delta", "folder"] {
+            assert!(
+                wire.get(brick).is_none(),
+                "flattened brick leaked a `{brick}` key: {wire}"
+            );
+        }
+        let back: T = serde_json::from_value(wire).unwrap();
+        assert_eq!(back, value);
+    }
+
+    /// One object-level delta, used by the cases that need `attributes` /
+    /// `correlationId` / `correlationTag`.
+    fn delta() -> ObjectDelta {
+        ObjectDelta {
+            attributes: Some(AttributeList::new(vec![Attribute::new(
+                "Subject",
+                vec!["hello".to_string()],
+            )])),
+            correlation_id: Some("cid-1".to_string()),
+            correlation_tag: Some("ctag-1".to_string()),
+        }
+    }
 
     #[test]
     fn nms_event_choice_serializes_as_external_tag() {
         // REST-NMS §5.3.2 "Type: NmsEvent" XSD choice -> {"changedObject": {...}}.
-        let ev = NmsEvent::ChangedObject(ChangedObject::new(
-            ChangeCore {
-                resource_url: "http://s/objects/o1".into(),
+        let ev = NmsEvent::ChangedObject(ChangedObject {
+            core: ChangeCore {
+                resource_url: "http://s/objects/o1".to_string(),
                 last_mod_seq: Some(9),
             },
-            "http://s/folders/f1".into(),
-            FlagList::new(),
-            None,
-            None,
-            None,
-            None,
-        ));
+            delta: ObjectDelta::default(),
+            folder: ParentFolder {
+                parent_folder: "http://s/folders/f1".to_string(),
+            },
+            flags: FlagList::new(),
+            imdns: None,
+        });
         let v = serde_json::to_value(&ev).unwrap();
         assert!(v.get("changedObject").is_some());
         let back: NmsEvent = serde_json::from_value(v).unwrap();
@@ -229,54 +285,138 @@ mod tests {
     }
 
     #[test]
-    fn shared_core_is_wire_transparent() {
-        // REST-NMS §5.3.2.30: the payload is ONE flat object -- `parentFolder`,
-        // `resourceURL` and `name` side by side -- so `#[serde(flatten)]` must
-        // leave no `core` key on the wire and must read the same object back.
-        let ev = ChangedFolder::new(
-            ChangeCore {
-                resource_url: "http://s/folders/f2".into(),
-                last_mod_seq: Some(11),
-            },
-            "http://s/folders/f1".into(),
-            "archive".into(),
-        );
-        let v = serde_json::to_value(&ev).unwrap();
-        assert_eq!(
-            v,
+    fn every_change_event_serializes_as_one_flat_object() {
+        // REST-NMS §5.3.2.27–§5.3.2.30 describe each payload as a single object:
+        // composing it from bricks must leave the wire byte-for-byte flat, with
+        // the bricks' elements next to the payload's own (no `core` / `delta` /
+        // `folder` key). Covers a single-brick payload (DeletedFolder), a
+        // core+delta payload (DeletedObject) and the three-brick ones
+        // (ChangedObject, ChangedFolder).
+        let core = ChangeCore {
+            resource_url: "http://s/objects/o1".to_string(),
+            last_mod_seq: Some(9),
+        };
+
+        assert_flat_and_round_trips(
+            DeletedFolder { core: core.clone() },
             serde_json::json!({
-                "parentFolder": "http://s/folders/f1",
-                "resourceURL": "http://s/folders/f2",
-                "name": "archive",
-                "lastModSeq": 11
-            })
+                "resourceURL": "http://s/objects/o1",
+                "lastModSeq": 9
+            }),
         );
-        assert!(v.get("core").is_none());
-        // Deref: the core is read through the payload, without `.core.`.
-        assert_eq!(ev.resource_url, "http://s/folders/f2");
-        assert_eq!(ev.last_mod_seq, Some(11));
-        let back: ChangedFolder = serde_json::from_value(v).unwrap();
-        assert_eq!(back, ev);
+
+        assert_flat_and_round_trips(
+            DeletedObject {
+                core: core.clone(),
+                delta: delta(),
+            },
+            serde_json::json!({
+                "resourceURL": "http://s/objects/o1",
+                "lastModSeq": 9,
+                "attributes": {"attribute": [{"name": "Subject", "value": ["hello"]}]},
+                "correlationId": "cid-1",
+                "correlationTag": "ctag-1"
+            }),
+        );
+
+        let mut flags = FlagList::new();
+        flags.insert(MetadataFlag::Seen);
+        assert_flat_and_round_trips(
+            ChangedObject {
+                core: core.clone(),
+                delta: delta(),
+                folder: ParentFolder {
+                    parent_folder: "http://s/folders/f1".to_string(),
+                },
+                flags,
+                imdns: None,
+            },
+            serde_json::json!({
+                "resourceURL": "http://s/objects/o1",
+                "lastModSeq": 9,
+                "attributes": {"attribute": [{"name": "Subject", "value": ["hello"]}]},
+                "correlationId": "cid-1",
+                "correlationTag": "ctag-1",
+                "parentFolder": "http://s/folders/f1",
+                "flags": {"flag": ["\\Seen"]}
+            }),
+        );
+
+        assert_flat_and_round_trips(
+            ChangedFolder {
+                core,
+                folder: ParentFolder {
+                    parent_folder: "http://s/folders/f1".to_string(),
+                },
+                name: "archive".to_string(),
+            },
+            serde_json::json!({
+                "resourceURL": "http://s/objects/o1",
+                "lastModSeq": 9,
+                "parentFolder": "http://s/folders/f1",
+                "name": "archive"
+            }),
+        );
+    }
+
+    #[test]
+    fn flattened_core_keeps_the_last_mod_seq_relaxation() {
+        // The `de_u64_or_str` relaxation is declared on `ChangeCore`; a flattened
+        // member must still receive it (REST-NMS Appendix D renders xsd:unsignedLong
+        // as a JSON string), for every payload that flattens the brick.
+        let folder: DeletedFolder = serde_json::from_value(serde_json::json!({
+            "resourceURL": "http://s/folders/f2",
+            "lastModSeq": "11"
+        }))
+        .unwrap();
+        assert_eq!(folder.core.last_mod_seq, Some(11));
+
+        let changed: ChangedObject = serde_json::from_value(serde_json::json!({
+            "resourceURL": "http://s/objects/o1",
+            "lastModSeq": "9",
+            "parentFolder": "http://s/folders/f1",
+            "flags": {"flag": []}
+        }))
+        .unwrap();
+        assert_eq!(changed.core.last_mod_seq, Some(9));
+        assert_eq!(changed.folder.parent_folder, "http://s/folders/f1");
+        assert_eq!(changed.delta, ObjectDelta::default());
     }
 
     #[test]
     fn optional_payload_elements_are_still_omitted() {
-        // `#[rest_json]` policy of a composed payload: the policy must reach the
-        // fields generated by `event_with_core!` too, so an element the spec marks
-        // optional (REST-NMS §5.3.2.27) is omitted when `None`, never `null`.
-        let v = serde_json::to_value(DeletedObject::new(
-            ChangeCore {
-                resource_url: "http://s/objects/o2".into(),
-                last_mod_seq: None,
+        // The `#[rest_json]` policy of a composed payload: an element the spec
+        // marks optional (REST-NMS §5.3.2.27/§5.3.2.29) is omitted when `None`,
+        // never written as `null`.
+        assert_flat_and_round_trips(
+            DeletedObject {
+                core: ChangeCore {
+                    resource_url: "http://s/objects/o2".to_string(),
+                    last_mod_seq: None,
+                },
+                delta: ObjectDelta::default(),
             },
-            None,
-            None,
-            None,
-        ))
-        .unwrap();
-        assert_eq!(
-            v,
-            serde_json::json!({ "resourceURL": "http://s/objects/o2" })
+            serde_json::json!({ "resourceURL": "http://s/objects/o2" }),
+        );
+
+        assert_flat_and_round_trips(
+            ChangedObject {
+                core: ChangeCore {
+                    resource_url: "http://s/objects/o2".to_string(),
+                    last_mod_seq: None,
+                },
+                delta: ObjectDelta::default(),
+                folder: ParentFolder {
+                    parent_folder: "http://s/folders/f1".to_string(),
+                },
+                flags: FlagList::new(),
+                imdns: None,
+            },
+            serde_json::json!({
+                "resourceURL": "http://s/objects/o2",
+                "parentFolder": "http://s/folders/f1",
+                "flags": {"flag": []}
+            }),
         );
     }
 }
