@@ -13,7 +13,7 @@ use std::collections::BTreeMap;
 use rest_json::rest_json;
 use serde::{Deserialize, Serialize};
 
-use crate::error::CpmError;
+use super::blob_json;
 
 /// Serializable synchronization state (strict sync, spec §6.3.2).
 ///
@@ -33,25 +33,15 @@ pub struct SyncState {
     pub cursors: BTreeMap<String, String>,
 }
 
+// ---- JSON blob persisted by the host under one key (ADR D3) ----
+
+// `to_json` / `from_json` are generated: same `Result` mapping around
+// `serde_json`, so one definition serves both.
+blob_json!("SyncState" for SyncState);
+
 impl SyncState {
     pub fn new() -> Self {
         Self::default()
-    }
-
-    /// Serializes the blob to JSON (the single host key holds this string).
-    // review: ignore duplicate-fn-bodies — to_json and from_json each wrap a distinct serde_json call (to_string vs from_str); AST normalization (idents/literals -> I/S) makes them identical. Intentional duplication, documented (known-patterns when_not_applicable).
-    pub fn to_json(&self) -> Result<String, CpmError> {
-        serde_json::to_string(self).map_err(|e: serde_json::Error| {
-            CpmError::Parse(format!("SyncState serialization failed: {e}"))
-        })
-    }
-
-    /// Parses a blob previously stored by the host.
-    // review: ignore duplicate-fn-bodies — see to_json above.
-    pub fn from_json(json: &str) -> Result<Self, CpmError> {
-        serde_json::from_str(json).map_err(|e: serde_json::Error| {
-            CpmError::Parse(format!("SyncState deserialization failed: {e}"))
-        })
     }
 
     /// Records progress reported by the server (server-authoritative, ADR D8):
@@ -79,6 +69,9 @@ impl SyncState {
         }
     }
 
+    /// Cursor of a paged listing (REST-NMS §5.1.11), if one is stored under
+    /// `key`. Total: no panics, an unknown key (including a listing that is
+    /// complete, since its cursor was cleared) is reported as `None`.
     pub fn cursor(&self, key: &str) -> Option<&str> {
         self.cursors.get(key).map(String::as_str)
     }
@@ -87,6 +80,7 @@ impl SyncState {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::error::CpmError;
 
     #[test]
     fn sync_state_json_round_trip() {

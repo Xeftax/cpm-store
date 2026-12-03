@@ -10,107 +10,71 @@
 //!   the object kinds of spec §5.3.1–§5.3.10 and the non-CPM flag template of
 //!   §5.3.9.2.
 
-use std::borrow::Cow;
-
-use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use serde::{Deserialize, Serialize};
 
 use super::attribute::AttributeList;
 use super::flags::{FlagList, MetadataFlag};
 use super::object::NmsObject;
+use super::wire::identity;
+use super::wire_enum;
 
 // ==== MessageContext — REST-NMS Appendix I ====
-/// Value of the `Message-Context` attribute (REST-NMS Appendix I; CPM-REST
-/// §5.3.2/§5.3.10 and Appendices C–H). Case-insensitive.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub enum MessageContext {
-    VoiceMessage,
-    VideoMessage,
-    FaxMessage,
-    /// SMS (REST-NMS Appendix I).
-    PagerMessage,
-    /// MMS (REST-NMS Appendix I).
-    MultimediaMessage,
-    /// Email (REST-NMS Appendix I).
-    TextMessage,
-    /// CPM chat message (CPM-REST Appendices D/F).
-    ChatMessage,
-    /// File transfer history object — MUST be "file-message" (spec §5.3.2).
-    FileMessage,
-    /// Group state object (spec annex G).
-    GroupStateMessage,
-    /// IMDN object — MUST be "imdn-message" (spec §5.3.10).
-    ImdnMessage,
-    None,
+wire_enum! {
+    /// Value of the `Message-Context` attribute (REST-NMS Appendix I; CPM-REST
+    /// §5.3.2/§5.3.10 and Appendices C–H). Case-insensitive.
+    pub enum MessageContext {
+        VoiceMessage => "voice-message",
+        VideoMessage => "video-message",
+        FaxMessage => "fax-message",
+        /// SMS (REST-NMS Appendix I).
+        PagerMessage => "pager-message",
+        /// MMS (REST-NMS Appendix I).
+        MultimediaMessage => "multimedia-message",
+        /// Email (REST-NMS Appendix I).
+        TextMessage => "text-message",
+        /// CPM chat message (CPM-REST Appendices D/F).
+        ChatMessage => "chat-message",
+        /// File transfer history object — MUST be "file-message" (spec §5.3.2).
+        FileMessage => "file-message",
+        /// Group state object (spec annex G).
+        GroupStateMessage => "group-state-message",
+        /// IMDN object — MUST be "imdn-message" (spec §5.3.10).
+        ImdnMessage => "imdn-message",
+        None => "none",
+    }
+    // No extra derive: the enumeration is only compared and hashed.
+    derives: [],
+    normalize: identity,
+    catch_all:
     /// Profile-defined value (REST-NMS Appendix I: "Other values may be
-    /// defined by profiles or other standards").
-    Other(String),
-}
-
-impl MessageContext {
-    pub fn as_str(&self) -> Cow<'_, str> {
-        match self {
-            Self::VoiceMessage => Cow::Borrowed("voice-message"),
-            Self::VideoMessage => Cow::Borrowed("video-message"),
-            Self::FaxMessage => Cow::Borrowed("fax-message"),
-            Self::PagerMessage => Cow::Borrowed("pager-message"),
-            Self::MultimediaMessage => Cow::Borrowed("multimedia-message"),
-            Self::TextMessage => Cow::Borrowed("text-message"),
-            Self::ChatMessage => Cow::Borrowed("chat-message"),
-            Self::FileMessage => Cow::Borrowed("file-message"),
-            Self::GroupStateMessage => Cow::Borrowed("group-state-message"),
-            Self::ImdnMessage => Cow::Borrowed("imdn-message"),
-            Self::None => Cow::Borrowed("none"),
-            Self::Other(s) => Cow::Borrowed(s.as_str()),
-        }
-    }
-
-    /// Case-insensitive parse (REST-NMS Appendix I: "This attribute is
-    /// case-insensitive").
-    pub fn parse(s: &str) -> Self {
-        match s.to_ascii_lowercase().as_str() {
-            "voice-message" => Self::VoiceMessage,
-            "video-message" => Self::VideoMessage,
-            "fax-message" => Self::FaxMessage,
-            "pager-message" => Self::PagerMessage,
-            "multimedia-message" => Self::MultimediaMessage,
-            "text-message" => Self::TextMessage,
-            "chat-message" => Self::ChatMessage,
-            "file-message" => Self::FileMessage,
-            "group-state-message" => Self::GroupStateMessage,
-            "imdn-message" => Self::ImdnMessage,
-            "none" => Self::None,
-            _ => Self::Other(s.to_owned()),
-        }
-    }
-}
-
-// ---- Wire mapping (serde) : as_str / parse, case-insensitive (REST-NMS §5.3.2.4) ----
-// review: ignore manual-serde-impl — enum with custom variant mapping (wire strings via as_str/parse); a derive cannot express it (see known-patterns when_not_applicable)
-impl Serialize for MessageContext {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.serialize_str(&self.as_str())
-    }
-}
-
-// review: ignore manual-serde-impl — same: deserialization via parse (custom variants, REST-NMS Appendix I)
-impl<'de> Deserialize<'de> for MessageContext {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let s = String::deserialize(deserializer)?;
-        Ok(Self::parse(&s))
-    }
+    /// defined by profiles or other standards"), kept verbatim.
+    pub Other(String),
 }
 
 // ==== Direction — REST-NMS Appendix I ====
 /// Value of the `Direction` attribute (REST-NMS Appendix I: "In" for incoming
 /// traffic, "Out" for traffic outgoing from the CPM User — mapping table of
 /// spec §5.3.1.2). Case-insensitive in practice.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+///
+/// Wire mapping: serde attributes only (scope S). The derive serializes the
+/// variant name, which is the wire spelling (`In` / `Out`), and
+/// `#[serde(from = "String")]` routes the parse through [`Direction::parse`] so
+/// the case-insensitive acceptance of the attribute is kept.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(from = "String")]
 pub enum Direction {
     In,
     Out,
 }
 
+impl From<String> for Direction {
+    fn from(s: String) -> Self {
+        Self::parse(&s)
+    }
+}
+
 impl Direction {
+    /// Wire form of the value (REST-NMS Appendix I: `"In"` / `"Out"`).
     pub fn as_str(&self) -> &'static str {
         match self {
             Self::In => "In",
@@ -118,6 +82,9 @@ impl Direction {
         }
     }
 
+    /// Total parse of a wire value: `"out"` in any case is [`Direction::Out`],
+    /// every other input is [`Direction::In`], the default direction of the
+    /// attribute (REST-NMS Appendix I, mapping table of spec §5.3.1.2).
     pub fn parse(s: &str) -> Self {
         if s.eq_ignore_ascii_case("out") {
             Self::Out
@@ -181,11 +148,26 @@ pub(crate) fn cpm_kind(attributes: &AttributeList, flags: &FlagList) -> CpmObjec
     if flags.has_cpm_prefixed_flag() {
         return CpmObjectKind::NonCpm;
     }
+    // Arms follow the declaration order of `CpmObjectKind`, and the default
+    // `Message` kind (spec §5.3.1) is spelled out over every context without a
+    // normative marker: a new `MessageContext` then fails to compile instead of
+    // silently landing in the default.
     match attributes.message_context() {
+        Some(
+            MessageContext::VoiceMessage
+            | MessageContext::VideoMessage
+            | MessageContext::FaxMessage
+            | MessageContext::PagerMessage
+            | MessageContext::MultimediaMessage
+            | MessageContext::TextMessage
+            | MessageContext::ChatMessage
+            | MessageContext::None
+            | MessageContext::Other(_),
+        )
+        | None => CpmObjectKind::Message,
         Some(MessageContext::FileMessage) => CpmObjectKind::FileTransferHistory,
-        Some(MessageContext::ImdnMessage) => CpmObjectKind::Imdn,
         Some(MessageContext::GroupStateMessage) => CpmObjectKind::GroupState,
-        Some(_) | None => CpmObjectKind::Message,
+        Some(MessageContext::ImdnMessage) => CpmObjectKind::Imdn,
     }
 }
 
@@ -233,6 +215,27 @@ mod tests {
         assert_eq!(
             MessageContext::parse("custom-thing"),
             MessageContext::Other("custom-thing".to_owned())
+        );
+    }
+
+    #[test]
+    fn direction_wire_mapping_keeps_its_spelling() {
+        // Scope S: the derive serializes the variant name, which is the wire
+        // spelling, and `serde(from = "String")` keeps the parse
+        // case-insensitive with `In` as the default (REST-NMS Appendix I).
+        assert_eq!(Direction::In.as_str(), "In");
+        assert_eq!(serde_json::to_string(&Direction::Out).unwrap(), "\"Out\"");
+        assert_eq!(
+            serde_json::from_str::<Direction>("\"in\"").unwrap(),
+            Direction::In
+        );
+        assert_eq!(
+            serde_json::from_str::<Direction>("\"OUT\"").unwrap(),
+            Direction::Out
+        );
+        assert_eq!(
+            serde_json::from_str::<Direction>("\"sideways\"").unwrap(),
+            Direction::In
         );
     }
 

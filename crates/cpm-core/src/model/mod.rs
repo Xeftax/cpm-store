@@ -24,6 +24,11 @@ pub mod object;
 pub mod search;
 pub mod subscription;
 pub mod sync;
+mod wire;
+
+// ==== Wire macros (scope M: shapes serde attributes cannot express) ====
+
+pub(crate) use wire::{wire_enum, wire_kind_keyed, wire_sorted_map};
 
 // ==== Public re-exports ====
 
@@ -63,6 +68,71 @@ use std::marker::PhantomData;
 use serde::Deserialize;
 use serde::de::{MapAccess, SeqAccess, Visitor};
 
+// ---- single_element_hook! ----
+
+/// Generates one `Visitor` hook that deserializes its single element and wraps
+/// it in a one-element `Vec` (the XML-to-JSON rules of [REST_NetAPI_Common] emit
+/// a bare value for a single repeated element).
+///
+/// The hooks differ only by their accessor (`MapAccess` / `&str`), the
+/// deserializer wrapper built around it and the error type they surface; both
+/// bodies are the same one-element collection, so they are generated from one
+/// definition.
+macro_rules! single_element_hook {
+    (
+        $(#[$meta:meta])*
+        $method:ident,
+        generic $param:ident: $bound:path,
+        arg $arg:ty,
+        wrap $wrap:path,
+        error $error:ty $(,)?
+    ) => {
+        $(#[$meta])*
+        fn $method<$param: $bound>(self, input: $arg) -> Result<Vec<T>, $error> {
+            let x = T::deserialize($wrap(input))?;
+            Ok(vec![x])
+        }
+    };
+}
+
+// ---- blob_json! ----
+
+/// Generates the `to_json` / `from_json` pair of a type persisted by the host
+/// as one opaque JSON blob (ADR D3): the two bodies are the same `Result`
+/// mapping around `serde_json`, so they are generated from one definition and
+/// share the `"{what} ... failed: {e}"` error shape.
+macro_rules! blob_json {
+    ($what:literal for $ty:ty) => {
+        impl $ty {
+            /// Serializes the blob to JSON (the single host key holds this string).
+            pub fn to_json(&self) -> Result<String, $crate::error::CpmError> {
+                serde_json::to_string(self).map_err(|e: serde_json::Error| {
+                    $crate::error::CpmError::Parse(format!(
+                        concat!($what, " serialization failed: {}"),
+                        e
+                    ))
+                })
+            }
+
+            /// Parses a blob previously stored by the host.
+            pub fn from_json(json: &str) -> Result<Self, $crate::error::CpmError> {
+                serde_json::from_str(json).map_err(|e: serde_json::Error| {
+                    $crate::error::CpmError::Parse(format!(
+                        concat!($what, " deserialization failed: {}"),
+                        e
+                    ))
+                })
+            }
+        }
+    };
+}
+
+// Path imports of the two helpers above, so the model modules use them as
+// `use super::blob_json;` instead of relying on textual scoping.
+pub(crate) use blob_json;
+
+// ---- OneOrMany ----
+
 /// Visitor behind [`one_or_many`]: accepts a single element or an array.
 struct OneOrMany<T>(PhantomData<T>);
 
@@ -81,16 +151,22 @@ impl<'de, T: Deserialize<'de>> Visitor<'de> for OneOrMany<T> {
         Ok(out)
     }
 
-    // review: ignore duplicate-fn-bodies — Visitor trait methods required by serde; visit_map and visit_str have the same normalized shape (different deserializers), not factorizable.
-    fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Vec<T>, A::Error> {
-        let v = T::deserialize(serde::de::value::MapAccessDeserializer::new(map))?;
-        Ok(vec![v])
+    single_element_hook! {
+        /// A single element arrives as a map: deserialize it, wrap it.
+        visit_map,
+        generic A: MapAccess<'de>,
+        arg A,
+        wrap serde::de::value::MapAccessDeserializer::new,
+        error A::Error,
     }
 
-    // review: ignore duplicate-fn-bodies — see visit_map.
-    fn visit_str<E: serde::de::Error>(self, v: &str) -> Result<Vec<T>, E> {
-        let x = T::deserialize(serde::de::value::StrDeserializer::new(v))?;
-        Ok(vec![x])
+    single_element_hook! {
+        /// A single element arrives as a string: deserialize it, wrap it.
+        visit_str,
+        generic E: serde::de::Error,
+        arg &str,
+        wrap serde::de::value::StrDeserializer::new,
+        error E,
     }
 
     fn visit_string<E: serde::de::Error>(self, v: String) -> Result<Vec<T>, E> {
@@ -144,6 +220,18 @@ where
     }
 }
 
+/// Lexical form of an xsd:boolean: `"true"` / `"false"` in any case
+/// (REST-NMS Appendix D renders them as JSON strings). The error carries the
+/// rejected value, lowercased as it is compared.
+fn xsd_bool_str(s: &str) -> Result<bool, String> {
+    let lowered = s.to_ascii_lowercase();
+    match lowered.as_str() {
+        "true" => Ok(true),
+        "false" => Ok(false),
+        _ => Err(format!("invalid boolean: {lowered}")),
+    }
+}
+
 /// Deserializes an xsd:boolean that XML-to-JSON conversions may render as the
 /// string "true"/"false" (seen in the REST-NMS Appendix D examples).
 pub(crate) fn de_bool_or_str<'de, D>(deserializer: D) -> Result<Option<bool>, D::Error>
@@ -155,11 +243,7 @@ where
     match Option::<serde_json::Value>::deserialize(deserializer)? {
         None => Ok(None),
         Some(serde_json::Value::Bool(b)) => Ok(Some(b)),
-        Some(serde_json::Value::String(s)) => match s.to_ascii_lowercase().as_str() {
-            "true" => Ok(Some(true)),
-            "false" => Ok(Some(false)),
-            other => Err(D::Error::custom(format!("invalid boolean: {other}"))),
-        },
+        Some(serde_json::Value::String(s)) => xsd_bool_str(&s).map(Some).map_err(D::Error::custom),
         Some(_) => Err(D::Error::custom("invalid boolean")),
     }
 }
