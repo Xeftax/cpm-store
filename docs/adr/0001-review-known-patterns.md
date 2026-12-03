@@ -28,8 +28,16 @@ mechanism, with no false positives that would drown the reviewer.
    occurrences** (`file`, `lines`, `since`) — never what replaced the pattern — so that,
    if the rule evolves, all affected spots can be listed at once and checked that the
    change is justifiable everywhere.
-4. **Safety valve** `// review: ignore <rule-id>`; **expiration** of a rule never hit
-   in N reviews (archived, not blindly deleted).
+4. **Safety valve, now gated on the maintainer**: `// review: ignore <rule-id>` is a
+   per-line escape hatch that requires the maintainer's **explicit approval in chat for
+   each use** — the justification comes from the maintainer, it is never invented by the
+   agent writing the line. **No valve is authorized today**, and the existing markers
+   (15 in `crates/**`, 4 in `tools/review-check/src/rules/**` at `main @ 34e9a04`) are
+   being removed on branch `refactor/model-wire`: the patterns they hide are fixed, or
+   moved into the `wire.rs` macros, instead of being silenced. A valve added without
+   approval is itself a review defect — a silent false negative, the exact failure mode
+   this mechanism exists to prevent. **Expiration** stays: a rule never hit in N reviews
+   is archived, not blindly deleted.
 5. **Measure before building**: retrospective grep of the patterns over the whole git
    history (`git log -p --all | grep -E <pattern>`). Done for PR #3: `one_or_many` = 15
    additions / 9 files (recurring class), `struct Helper` = 2 (one-off).
