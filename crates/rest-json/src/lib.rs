@@ -283,6 +283,11 @@ fn is_option(ty: &Type) -> bool {
     match ty {
         // Look through references: `&Option<T>` fields are Option fields too.
         Type::Reference(reference) => is_option(&reference.elem),
+        // A field emitted by a `macro_rules!` expansion carries its type inside an
+        // invisible (None-delimited) group, which syn parses as `Type::Group`: the
+        // policy must see the `Option<...>` through it, or `skip_none` is silently
+        // dropped for every generated wire container.
+        Type::Group(group) => is_option(&group.elem),
         Type::Path(type_path) => path_is_option(type_path),
         _ => false,
     }
