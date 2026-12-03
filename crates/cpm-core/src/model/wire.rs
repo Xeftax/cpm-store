@@ -8,11 +8,11 @@
 //! type (see `.vibe/skills/serde-mapping-owner`):
 //!
 //! - `wire_enum` - string-mapped enumeration: declares the `enum` and generates
-//!   `as_str`, `parse` (case-insensitive), `Display`, `Serialize` and
-//!   `Deserialize` from the table. Open form: an unknown input keeps the
-//!   original string in a catch-all variant, so profiles can extend the
-//!   enumeration (REST-NMS Appendix H note, Appendix I). Total form: an unknown
-//!   input falls back to one documented variant.
+//!   `as_str`, `parse` (case-insensitive), `Display`, `Serialize`,
+//!   `Deserialize` and the `WireParse` impl from the table. Open form: an
+//!   unknown input keeps the original string in a catch-all variant, so profiles
+//!   can extend the enumeration (REST-NMS Appendix H note, Appendix I). Total
+//!   form: an unknown input falls back to one documented variant.
 //! - `wire_sorted_map` - single-key map (`{"key": [ ... ]}`) whose entries are
 //!   serialized in wire-name order, not in the `Ord` order of the variants
 //!   (REST-NMS §5.3.2.4: the flag order is not preserved).
@@ -35,6 +35,21 @@ pub(crate) fn identity(s: &str) -> &str {
 /// `\Seen` (REST-NMS Appendix H) map to the same flag.
 pub(crate) fn strip_leading_backslashes(s: &str) -> &str {
     s.trim_start_matches('\\')
+}
+
+// ==== WireParse — contract of the typed attribute accessors ====
+
+/// A wire-mapped type that rebuilds itself from a raw attribute value.
+///
+/// The contract lets one generic accessor (`AttributeList::typed`) serve every
+/// typed accessor of REST-NMS Appendix I: the accessor names the attribute and
+/// the target type, this trait owns the parse. Total by construction - an input
+/// outside the table lands in the catch-all variant (`wire_enum!`) or in the
+/// documented default variant (hand-written enums) - so `parse_wire` never
+/// panics.
+pub(crate) trait WireParse {
+    /// Parses a wire string into the domain value.
+    fn parse_wire(s: &str) -> Self;
 }
 
 // ==== wire_enum! ====
@@ -112,6 +127,12 @@ macro_rules! wire_enum {
             }
         }
 
+        impl super::wire::WireParse for $name {
+            fn parse_wire(s: &str) -> Self {
+                Self::parse(s)
+            }
+        }
+
         impl ::std::fmt::Display for $name {
             fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
                 f.write_str(&self.as_str())
@@ -169,6 +190,12 @@ macro_rules! wire_enum {
                     }
                 )*
                 $fallback
+            }
+        }
+
+        impl super::wire::WireParse for $name {
+            fn parse_wire(s: &str) -> Self {
+                Self::parse(s)
             }
         }
 
@@ -290,6 +317,14 @@ macro_rules! wire_kind_keyed {
 pub(crate) use wire_kind_keyed;
 
 // ==== Tests ====
+
+// `wire_enum!` emits `impl super::wire::WireParse`, written for the sibling
+// modules of `model/`; the tests below invoke it from a child module of this
+// file, where `super` is this very module. Re-importing it here gives that path
+// a `wire` to resolve to, and stays test-only so a normal build sees no unused
+// import.
+#[cfg(test)]
+use crate::model::wire;
 
 #[cfg(test)]
 mod tests {
