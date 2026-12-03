@@ -244,6 +244,9 @@ jobs:
           fetch-depth: 0
       - uses: dtolnay/rust-toolchain@stable
       - run: cargo build --release --locked --manifest-path tools/review-check/Cargo.toml
+      # the linter's rule tests (detection must keep firing on violating source)
+      # live outside the workspace: run them here, on every PR
+      - run: cargo test --locked --manifest-path tools/review-check/Cargo.toml
       # pinned release, official installer
       - run: curl -sSL https://raw.githubusercontent.com/reviewdog/reviewdog/master/install.sh | sh -s -- -b /usr/local/bin v0.20.3
       - env:
