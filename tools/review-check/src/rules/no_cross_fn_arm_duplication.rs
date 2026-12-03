@@ -44,33 +44,32 @@ impl Visitor {
     }
 }
 
-impl<'ast> Visit<'ast> for Visitor {
-    // review: ignore duplicate-fn-bodies — syn visitor boilerplate, identical across rule files
-    fn visit_item_fn(&mut self, f: &'ast syn::ItemFn) {
+// The `Visit` hooks of both item kinds come from one macro body
+// (`rules::fn_pair_visitor!`): "entering a function" is written once, and the
+// duplicated boilerplate leaves the AST the rules scan. `visit_expr_match` rides
+// in the same impl block, since a trait impl cannot be split in two.
+fn_pair_visitor!(
+    Visitor,
+    (self, item),
+    pre: {
         let outer = self.fn_id;
         self.fn_id = self.enter_fn();
-        syn::visit::visit_item_fn(self, f);
+    },
+    post: {
         self.fn_id = outer;
-    }
-
-    // review: ignore duplicate-fn-bodies — syn visitor boilerplate, identical across rule files
-    fn visit_impl_item_fn(&mut self, m: &'ast syn::ImplItemFn) {
-        let outer = self.fn_id;
-        self.fn_id = self.enter_fn();
-        syn::visit::visit_impl_item_fn(self, m);
-        self.fn_id = outer;
-    }
-
-    fn visit_expr_match(&mut self, m: &'ast syn::ExprMatch) {
-        for arm in &m.arms {
-            let shape = normalize(arm.body.to_token_stream());
-            if !shape.is_empty() {
-                self.arms.push((shape, self.fn_id, line_of(&arm.body)));
+    },
+    extra: {
+        fn visit_expr_match(&mut self, m: &'ast syn::ExprMatch) {
+            for arm in &m.arms {
+                let shape = normalize(arm.body.to_token_stream());
+                if !shape.is_empty() {
+                    self.arms.push((shape, self.fn_id, line_of(&arm.body)));
+                }
             }
+            syn::visit::visit_expr_match(self, m);
         }
-        syn::visit::visit_expr_match(self, m);
-    }
-}
+    },
+);
 
 // ==== Rule impl ====
 

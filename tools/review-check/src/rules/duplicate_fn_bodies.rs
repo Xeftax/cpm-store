@@ -15,11 +15,11 @@ const MIN_TOKENS: usize = 8; // below: trivial delegations (self.0.len() ~ 6 tok
 
 pub struct DuplicateFnBodies;
 
+// ==== Rule entry point ====
 impl Rule for DuplicateFnBodies {
     fn id(&self) -> &'static str {
         "duplicate-fn-bodies"
     }
-
     fn candidates(&self, ast: &syn::File, _src: &str) -> Vec<Candidate> {
         let mut bodies: Vec<(usize, String)> = Vec::new();
         let free = fns(ast).map(|f: &syn::ItemFn| (line_of(&f.sig.ident), &*f.block));
@@ -46,6 +46,8 @@ impl Rule for DuplicateFnBodies {
     }
 }
 
+// ==== Shape normalization (what "same body" means) ====
+
 /// Identifiers -> "I", literals -> "S", explicit delimiters.
 fn normalize(ts: TokenStream) -> String {
     ts.into_iter()
@@ -53,16 +55,26 @@ fn normalize(ts: TokenStream) -> String {
             TokenTree::Ident(_) => "I".to_string(),
             TokenTree::Literal(_) => "S".to_string(),
             TokenTree::Punct(p) => p.as_char().to_string(),
-            TokenTree::Group(g) => {
-                let (o, c) = match g.delimiter() {
-                    Delimiter::Parenthesis => ("(", ")"),
-                    Delimiter::Brace => ("{", "}"),
-                    Delimiter::Bracket => ("[", "]"),
-                    Delimiter::None => ("", ""),
-                };
-                format!("{o}{}{c}", normalize(g.stream()))
-            }
+            TokenTree::Group(g) => group_text(g),
         })
         .collect::<Vec<_>>()
         .join(" ")
+}
+
+/// A group rendered with its explicit delimiters around its normalized content:
+/// `(a, b)` -> `(I , I)`. Keeps the `Group` arm of `normalize` a one-liner.
+fn group_text(g: proc_macro2::Group) -> String {
+    let (o, c) = delimiters(g.delimiter());
+    format!("{o}{}{c}", normalize(g.stream()))
+}
+
+/// The opening and closing text of a group delimiter: the delimiter table of
+/// `group_text`, kept separate so the mapping is named.
+fn delimiters(d: Delimiter) -> (&'static str, &'static str) {
+    match d {
+        Delimiter::Parenthesis => ("(", ")"),
+        Delimiter::Brace => ("{", "}"),
+        Delimiter::Bracket => ("[", "]"),
+        Delimiter::None => ("", ""),
+    }
 }

@@ -13,17 +13,18 @@ mod report;
 mod rules;
 
 use checker::Mode;
+use report::OutputFormat;
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let mut gcc = false;
+    let mut format = OutputFormat::Human;
     let mut all = false;
     let mut watch_flag = false;
     let mut audit: Option<String> = None;
     let mut positional: Vec<&str> = Vec::new();
     for a in &args {
         if a == "--format=gcc" {
-            gcc = true;
+            format = OutputFormat::Gcc;
         } else if a == "--all" {
             all = true;
         } else if a == "--watch" {
@@ -51,7 +52,7 @@ fn main() {
     let cfg = checker::load_config(&root);
 
     if mode == Mode::Watch {
-        watch(&root, &cfg, gcc);
+        watch(&root, &cfg, format);
         return;
     }
 
@@ -62,13 +63,13 @@ fn main() {
         Mode::Audit(id) => format!("full scope of rule {id}"),
         Mode::Watch => unreachable!(),
     };
-    report::print(&findings, n_files, &mode, gcc, &scope_desc);
+    report::print(&findings, n_files, &mode, format, &scope_desc);
 }
 
 /// Watch loop: every 500ms, re-lint (All mode) if a .rs file changed
 /// (mtime polling, portable). Each run is logged with a timestamp for the
 /// VS Code background problemMatcher (beginsPattern "[review-check] run").
-fn watch(root: &str, cfg: &checker::Config, gcc: bool) {
+fn watch(root: &str, cfg: &checker::Config, format: OutputFormat) {
     use std::collections::HashMap;
     use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -101,7 +102,7 @@ fn watch(root: &str, cfg: &checker::Config, gcc: bool) {
                 .unwrap_or(0);
             println!("[review-check] run unix={secs}");
             let (findings, n_files) = checker::run(root, cfg, "HEAD", "HEAD", &Mode::All);
-            report::print(&findings, n_files, &Mode::All, gcc, "watch — all files");
+            report::print(&findings, n_files, &Mode::All, format, "watch — all files");
         }
         first = false;
         std::thread::sleep(Duration::from_millis(500));
