@@ -18,21 +18,38 @@
 # Rules:
 # - severity = "warning" ONLY (blocking = compiler / tests / clippy -D)
 # - NEVER DELETE A RULE: edit/adapt it, or use the per-line valve
-#   `// review: ignore <rule-id>`
+#   `// review: ignore <rule-id>` (see VALVE POLICY below)
 # - exclude_files locked: additions only with the user's explicit approval
 # - warnings stay until the rule or the files are fixed
 # - run the check on the ADDED LINES of the diff, not whole files
+#
+# VALVE POLICY (tightened): a per-line valve `// review: ignore <rule-id>` now
+# requires the maintainer's EXPLICIT approval in chat for EACH use (the justification
+# comes from the maintainer, it is not invented by the agent writing the line). NO
+# valve is authorized at main @ 34e9a04, and the existing valve markers (15 in
+# crates/**, 4 in tools/review-check/src/rules/**) are being removed on branch
+# refactor/model-wire: the patterns they hide are fixed, or moved into the wire.rs
+# macros, instead of being silenced. A valve added without that approval is itself a
+# review defect — a silent false negative, the exact failure mode this mechanism
+# exists to prevent.
+#
+# MACRO-GENERATED ITEMS ARE INVISIBLE TO THE AST RULES (by design, not a bug): a
+# macro_rules! body is a token stream, not parsed items, so duplicate-fn-bodies,
+# manual-serde-impl, file-sections, thematic-clusters, ... never see what a macro
+# expands to. Factoring duplication (or a serde mapping) into ONE macro definition is
+# therefore the sanctioned way to satisfy those rules: the duplication leaves the item
+# tree, and the definition stays hand-written, readable and reviewed once.
 #
 # Exception: an id with no AST rule (e.g. `english-only`) is a doc-only contract —
 # the checker skips it; its entry documents where detection actually lives.
 
 [[pattern]]
 id = "serde-helper-identity"
-rule = "A manual Serialize/Deserialize impl plus a Helper struct is only justified when the JSON shape differs from the internal shape (renaming, merging fields, validation, transformation). If the conversion is a field-by-field copy (identity), put #[serde(default, deserialize_with, rename)] directly on the field and derive instead."
+rule = "A manual Serialize/Deserialize impl plus a Helper struct is only justified when the JSON shape differs from the internal shape (renaming, merging fields, validation, transformation). If the conversion is a field-by-field copy (identity), put #[serde(default, deserialize_with, rename)] directly on the field and derive instead. In crates/** a Helper is never the answer (see serde-scope-partition): scope S = derive + #[serde(...)] attributes, scope M = a wire.rs macro for the serde-inexpressible residual, a literal manual impl is forbidden in both."
 applies_to = "any data struct mapped to/from JSON"
-when_not_applicable = "enum/newtype with custom variant mapping (e.g. MessageContext, MetadataFlag): no Helper, a manual impl is legitimate"
+when_not_applicable = "no Helper exception left in crates/**: the historical enum/newtype cases (kind.rs MessageContext/Direction, flags.rs MetadataFlag/FlagList, search.rs RequestError) are migrating on branch refactor/model-wire — to scope M macros for the residual, and Direction to scope S (derive + serde(from = \"String\")). Only cfg(test) helper types escape this rule."
 scope = "crates/**/*.rs"
-message = "manual serde impl + Helper with identity conversion -> derive + #[serde(...)] on the field. See .vibe/skills/serde-mapping-owner."
+message = "manual serde impl + Helper: derive + #[serde(...)] first (scope S); if serde cannot express the wire shape, use a wire.rs macro (scope M, wire_enum!/wire_sorted_map!/wire_kind_keyed!). A literal manual impl is forbidden. See .vibe/skills/serde-mapping-owner + pattern serde-scope-partition."
 bad_example = """
 impl<'de> Deserialize<'de> for Attribute {
     fn deserialize<D>(d: D) -> Result<Self, D::Error> {
@@ -50,6 +67,8 @@ pub struct Attribute {
     #[serde(default, deserialize_with = "super::one_or_many")]
     pub value: Vec<String>,
 }
+// no Helper: the conversion is an identity copy. A shape serde cannot express goes to
+// a wire.rs macro (scope M, branch refactor/model-wire), never to a manual impl + Helper.
 """
 severity = "warning"
 exclude_files = []
@@ -59,26 +78,51 @@ occurrences = [
 
 [[pattern]]
 id = "manual-serde-impl"
-rule = "By default, derive Serialize/Deserialize with field attributes (#[serde(default, deserialize_with, rename, ...)]) — this covers ~95% of cases. A manual impl is only justified for a mapping that attributes cannot express (enum with custom variants, newtype wrapper, custom one_or_many logic)."
+rule = "By default, derive Serialize/Deserialize with field attributes (#[serde(default, deserialize_with, rename, ...)]) — this covers ~95% of cases. SCOPE PARTITION (see serde-scope-partition): S = derive + serde attributes, including the #[rest_json(...)] container policy, for everything serde can express — a literal manual impl is FORBIDDEN; M = the macros of crates/cpm-core/src/model/wire.rs (wire_enum!, wire_sorted_map!, wire_kind_keyed!, introduced on branch refactor/model-wire) for the serde-inexpressible residual (catch-all string variant keeping the original string, case-insensitive parse, kind-keyed wrapper, wire-sorted single-key map) — a literal manual impl is FORBIDDEN there too; P = extending #[rest_json] itself, only with a concrete advantage and a well-defined non-overlapping scope. Outside M and P there is no manual impl at all."
 applies_to = "any type mapped to JSON"
-when_not_applicable = "enums/newtypes with custom variant serialization (kind.rs MessageContext/Direction, flags.rs MetadataFlag/FlagList, search.rs RequestError) — manual impl expected, validated case by case"
+when_not_applicable = "no literal-impl exception left in crates/**: the historical cases (kind.rs MessageContext/Direction, flags.rs MetadataFlag/FlagList, search.rs RequestError) are migrating on branch refactor/model-wire — MessageContext, FlagList and RequestError to a scope M wire.rs macro, Direction to scope S via derive + #[serde(from = \"String\")]. cfg(test) helper types and macro_rules! output are outside the AST reach of the rule (see the MACRO-GENERATED note in the header)."
 scope = "crates/**/*.rs"
-message = "manual serde impl: check that derive + field attributes would not be enough. See .vibe/skills/serde-mapping-owner."
+message = "manual serde impl: derive + #[serde(...)] first (scope S); if serde cannot express the wire shape, use a wire.rs macro (scope M: wire_enum! / wire_sorted_map! / wire_kind_keyed!); never a literal impl. Extending #[rest_json] itself is scope P. See .vibe/skills/serde-mapping-owner."
 bad_example = """
 impl<'de> Deserialize<'de> for Foo { /* ... */ }  // no transformation reason
 """
 good_example = """
+// scope S: everything serde can express (container policy + field attributes)
+#[rest_json]
 #[derive(Deserialize)]
 pub struct Foo {
     #[serde(default, deserialize_with = "super::one_or_many", rename = "fooBar")]
     pub field: Vec<String>,
 }
-// manual impl reserved for enums/newtypes with custom mapping (e.g. MessageContext)
+// scope M: the serde-inexpressible residual, through a wire.rs macro (never a literal impl)
+wire_enum! {
+    pub enum MessageContext as &str {
+        Message = "Message",
+        All = "All",
+    }
+}
+// scope P: extend #[rest_json] itself, only for a concrete advantage with a
+// well-defined, non-overlapping scope (never a second way to express the same thing)
 """
 severity = "warning"
 exclude_files = []
 occurrences = [
   { file = "crates/cpm-core/src/model/attribute.rs", lines = "23, 103, 112", since = "PR #3; fixed in PR #12 (review/attribute-list-crate)" },
+]
+
+[[pattern]]
+id = "serde-scope-partition"
+rule = "JSON mapping in crates/** follows one decision tree, applied in this order. (1) DERIVE FIRST — scope S: derive Serialize/Deserialize plus serde attributes, including the container-level #[rest_json(...)] policy, for everything serde can express (rename, rename_all, acronyms, skip_serializing_if, default, flatten, deserialize_with, serde(from = ...)). (2) RESIDUAL — scope M: what serde cannot express goes through the macros of crates/cpm-core/src/model/wire.rs (wire_enum!, wire_sorted_map!, wire_kind_keyed!, introduced on branch refactor/model-wire): catch-all string variant keeping the original string, case-insensitive parse, kind-keyed wrapper, wire-sorted single-key map. (3) THE MACRO ITSELF — scope P: extending #[rest_json] is allowed only when it buys a concrete advantage for a well-defined, non-overlapping scope, never a second way to express what serde or wire.rs already expresses. INVARIANT: a literal `impl Serialize for X` / `impl<'de> Deserialize<'de> for X` is forbidden in crates/** — scope S or scope M, never hand-written. Scope M is not a loophole: macro_rules! bodies are token streams, so the AST rules cannot see them (see the MACRO-GENERATED note in the header) — the point is to factor the mapping into ONE reviewed definition instead of silencing duplication with a valve."
+applies_to = "every type of crates/** mapped to/from the REST/JSON wire format"
+when_not_applicable = "cfg(test) helper types; types that are not wire-mapped (internal-only structures may derive whatever they need, and a plain #[serde(...)] is then enough — scope S still applies)"
+scope = "**/*"  # unused: doc-only entry, the checker skips it (no AST rule with this id)
+message = "n/a — doc-only contract; the ban on literal manual impls is enforced by the AST rules manual-serde-impl and serde-helper-identity"
+severity = "warning"
+exclude_files = []
+occurrences = [
+  { file = "crates/cpm-core/src/model/kind.rs", lines = "89, 96 (MessageContext: impl Serialize + Deserialize, wire strings via as_str/parse) and 108 (Direction)", since = "main @ 34e9a04: still hand-written under the old 'manual impl expected' exception; migration scheduled on branch refactor/model-wire — MessageContext to scope M (wire_enum!), Direction to scope S (derive + serde(from = \"String\"))" },
+  { file = "crates/cpm-core/src/model/flags.rs", lines = "97, 105 (MetadataFlag: impl Serialize + Deserialize), 185 (FlagList: impl Serialize)", since = "main @ 34e9a04: still hand-written; migration to scope M (wire_enum! for the flag set, wire_sorted_map! for FlagList) scheduled on branch refactor/model-wire" },
+  { file = "crates/cpm-core/src/model/search.rs", lines = "209, 232 (RequestError: impl Serialize + Deserialize, kind-keyed body)", since = "main @ 34e9a04: still hand-written; migration to scope M (wire_kind_keyed!) scheduled on branch refactor/model-wire" },
 ]
 
 [[pattern]]
@@ -304,7 +348,7 @@ match self {
 severity = "warning"
 exclude_files = []
 occurrences = [
-  { file = "crates/rest-json/src/case.rs", lines = "53-67 (CamelCase arm of apply_plain, pre-refactor)", since = "review session on rest-json, branch vibe/sess-17c1846e; fixed in the staged refactor" },
+  { file = "crates/rest-json/src/case.rs", lines = "53-67 (CamelCase arm of apply_plain)", since = "review session on rest-json, branch vibe/sess-17c1846e — the fix claimed there ('fixed in the staged refactor') NEVER MERGED; STILL OPEN on main @ 34e9a04: case.rs:53 is one of the 47 findings of `./tools/review-check/target/release/review-check --all`; fix scheduled on branch refactor/model-wire (arm body extracted to a named helper)" },
 ]
 
 [[pattern]]
@@ -349,8 +393,8 @@ pub fn apply_plain(self, id: &str, kind: IdentKind) -> String
 severity = "warning"
 exclude_files = []
 occurrences = [
-  { file = "crates/rest-json/src/case.rs", lines = "48, 78 (is_variant: bool, pre-refactor)", since = "review session on rest-json, branch vibe/sess-17c1846e; fixed via IdentKind" },
-  { file = "crates/rest-json/src/lib.rs", lines = "227, 238-239, 247 (pre-refactor)", since = "review session on rest-json, branch vibe/sess-17c1846e; fixed via IdentKind" },
+  { file = "crates/rest-json/src/case.rs", lines = "48 (apply_plain, is_variant: bool), 78 (apply_acronyms, is_variant: bool)", since = "review session on rest-json, branch vibe/sess-17c1846e — the IdentKind fix claimed there NEVER MERGED; STILL OPEN on main @ 34e9a04: both lines are findings of `./tools/review-check/target/release/review-check --all`; fix scheduled on branch refactor/model-wire (is_variant: bool -> IdentKind)" },
+  { file = "crates/rest-json/src/lib.rs", lines = "222 (fn process_member, is_variant: bool at line 227; also used at 238, 239, 247)", since = "review session on rest-json, branch vibe/sess-17c1846e — the IdentKind fix claimed there NEVER MERGED; STILL OPEN on main @ 34e9a04: lib.rs:222 is one of the 47 findings; fix scheduled on branch refactor/model-wire" },
 ]
 
 [[pattern]]
@@ -389,7 +433,9 @@ message = "Unicode case mapping in vendored code -> use to_ascii_* like the upst
 severity = "warning"
 exclude_files = []
 occurrences = [
-  { file = "crates/rest-json/src/case.rs", lines = "50, 51, 69, 71, 138, 148, 156 (to_lowercase/to_uppercase, pre-refactor)", since = "review session on rest-json, branch vibe/sess-17c1846e; switched to to_ascii_*" },
+  { file = "crates/rest-json/src/case.rs", lines = "50, 51, 69, 71, 138, 148, 156 (to_lowercase/to_uppercase)", since = "review session on rest-json, branch vibe/sess-17c1846e — the switch to to_ascii_* claimed there NEVER MERGED; STILL OPEN on main @ 34e9a04: these 7 lines are the 7 vendored-byte-exact findings on this file in `./tools/review-check/target/release/review-check --all`; fix scheduled on branch refactor/model-wire" },
+  { file = "tools/review-check/src/rules/serde_redundant_attr.rs", lines = "68, 69, 77, 79, 89, 121, 150, 171 (the rename logic is mirrored inside the checker so it can compute serde's rule exactly)", since = "main @ 34e9a04: 8 vendored-byte-exact findings there, newly indexed here (they were missing from this list); the detection code is frozen (no rule change authorized), so these are recorded, not fixed" },
+  { file = "tools/review-check/src/rules/manual_serde_impl.rs", lines = "25 (to_lowercase() on a segment ident, ASCII input only)", since = "main @ 34e9a04: 1 vendored-byte-exact finding, newly indexed here; same freeze on the detection code" },
 ]
 
 [[pattern]]
@@ -402,12 +448,12 @@ message = "n/a — doc-only contract; enforced by review reading / doc scan, not
 severity = "warning"
 exclude_files = []
 occurrences = [
-  { file = "crates/rest-json/src/case.rs", lines = "1-9 module doc (pre-refactor: no version pinned)", since = "review session on rest-json, branch vibe/sess-17c1846e; version serde_derive 1.0.229 pinned" },
+  { file = "crates/rest-json/src/case.rs", lines = "1-10 module doc", since = "review session on rest-json, branch vibe/sess-17c1846e — the pinning of serde_derive 1.0.229 claimed there NEVER MERGED; STILL OPEN on main @ 34e9a04: the module doc names the upstream file (serde_derive/src/internals/case.rs) but pins NO version (the string serde_derive 1.0.229 appears nowhere in the file) and still claims byte-exact with serde without naming the domain; fix scheduled on branch refactor/model-wire" },
 ]
 
 [[pattern]]
 id = "parity-claim-pinned"
-rule = "A doc comment claiming byte-exact/parity/equivalence with an external crate must name the exact upstream version AND the exact input domain of the guarantee, verified by diffing against the upstream source (e.g. ~/.cargo/registry/src/*/serde_derive-1.0.229). The pre-refactor claim \"byte-exact with serde (same algorithms)\" was false until verified. Doc-only contract: the checker skips it (no AST rule with this id)."
+rule = "A doc comment claiming byte-exact/parity/equivalence with an external crate must name the exact upstream version AND the exact input domain of the guarantee, verified by diffing against the upstream source (e.g. ~/.cargo/registry/src/*/serde_derive-1.0.229). The claim \"byte-exact with serde (same algorithms)\" is false until verified: at main @ 34e9a04 the case.rs module doc still carries it unpinned (no version, no domain) — the correction is scheduled on branch refactor/model-wire. Doc-only contract: the checker skips it (no AST rule with this id)."
 applies_to = "every doc comment claiming parity with an external crate"
 when_not_applicable = "claims scoped to the repo's own code"
 scope = "**/*"  # doc-only entry, the checker skips it (no AST rule with this id)
@@ -415,7 +461,7 @@ message = "n/a — doc-only contract; enforced by review reading, not by review-
 severity = "warning"
 exclude_files = []
 occurrences = [
-  { file = "crates/rest-json/src/case.rs", lines = "8-9 module doc (pre-refactor overclaim)", since = "review session on rest-json, branch vibe/sess-17c1846e; claim corrected to the ident domain" },
+  { file = "crates/rest-json/src/case.rs", lines = "7-10 module doc: \"apply_plain is byte-exact with serde (same algorithms)\" — no version, no domain", since = "review session on rest-json, branch vibe/sess-17c1846e — the correction claimed there NEVER MERGED; STILL OPEN on main @ 34e9a04; fix scheduled on branch refactor/model-wire (name serde_derive 1.0.229 and the ident domain)" },
 ]
 
 [[pattern]]

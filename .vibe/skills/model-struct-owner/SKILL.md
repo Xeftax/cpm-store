@@ -16,7 +16,10 @@ PR #3, `crates/cpm-core/src/model/attribute.rs` (`Attribute`, `AttributeList`).
 
 ## Read first (on every invocation, never from memory)
 
-- `crates/cpm-core/src/model/*.rs` (attribute.rs, kind.rs, folder.rs, mod.rs)
+- `crates/cpm-core/src/model/*.rs` (attribute.rs, kind.rs, folder.rs, mod.rs, events.rs)
+- `crates/cpm-core/src/model/wire.rs` (shared wire-level cores; brought in by branch
+  refactor/model-wire, not present in the tree at main 34e9a04 — read it when it lands,
+  and re-read it rather than assume its content)
 - `crates/cpm-core/src/model/mod.rs` for the `pub use` (re-exports)
 
 ## Invariants — Do & Don't
@@ -87,6 +90,42 @@ PR #3, `crates/cpm-core/src/model/attribute.rs` (`Attribute`, `AttributeList`).
 - Alternative for 10+ cases: a trait `SpecAttribute { const NAME: &'static str; fn parse(&str) -> Self; }`
   - `fn typed<V: SpecAttribute>(&self) -> Option<V>`. For 2-3 cases, the macro wins (methods
     are named, discoverable, with doc comments) — do not over-engineer.
+
+### composition rule: shared wire-level core -> flatten, not re-stamping
+
+- RULE: when 2+ structs share a **wire-level core** (the same fields carrying the same
+  serde attributes, because the spec section defines them identically), prefer
+  COMPOSITION over macro-stamping: define ONE shared struct and hold it as a field.
+- Reference case (decided with the maintainer): `resourceURL` (mandatory) and `lastModSeq`
+  (optional) are common to REST-NMS §5.3.2.27 `DeletedObject`, §5.3.2.28 `DeletedFolder`,
+  §5.3.2.29 `ChangedObject` and §5.3.2.30 `ChangedFolder` -> one `ChangeCore` in
+  `events.rs`, held as `pub core: ChangeCore` with `#[serde(flatten)]`, plus
+  `impl Deref<Target = ChangeCore>` and a generated constructor.
+- `#[serde(flatten)]` is **wire-transparent**: no `core` key ever reaches the JSON, the
+  parent struct serializes as one flat object (`parentFolder` / `resourceURL` / `name` /
+  `lastModSeq`) and deserializes back to the same value. Do not take this on trust: prove
+  it with one `serde_json::to_value` assertion on the flat object plus a round-trip.
+- DO keep the serde policy on the core struct itself (`#[rest_json(acronyms("URL"))]` on
+  `ChangeCore`): `resource_url` still maps to `resourceURL` and `last_mod_seq` to
+  `lastModSeq` through the flatten, and the core's own `skip_serializing_if` /
+  `deserialize_with` still apply to its members. `rest_json` never adds skip-on-`None` to a
+  flattened field (serde forbids `skip_serializing_if` on `flatten`), so the core keeps
+  that job on its side.
+- DO expose the core through `impl Deref<Target = ChangeCore>` (same all-or-nothing caveat
+  as the newtype rule above, but `Target` is the core struct, not a collection):
+  `changed.last_mod_seq` and `changed.resource_url` work without `.core.`.
+- DO use a macro only for the **per-struct boilerplate**: `event_with_core!` expands the
+  struct declaration, the `#[serde(flatten)]` field, the constructor and the `Deref` impl,
+  one invocation per event type.
+- DON'T use a macro to **re-stamp the identical fields** into every struct: stamping hides
+  the duplication instead of removing it — the wire rule then lives in N expansions (no
+  single place to change it), and the compiler sees N independent copies that can drift.
+  The `macro_rules!` factoring rule above is unchanged and covers duplicated METHODS;
+  this rule covers duplicated FIELDS.
+- Worth extracting from 3 structs up, or from 2 when the core carries a wire rule worth
+  writing once (an acronym, a `deserialize_with`, a documented optionality). Keep the
+  fields inline when they are only shape-compatible by accident: composition must follow
+  the spec, never a coincidental field list.
 
 ## Report
 
