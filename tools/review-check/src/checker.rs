@@ -7,6 +7,8 @@ use std::process::Command;
 
 use crate::rules::{self, Candidate};
 
+// ==== Configuration and result types ====
+
 #[derive(serde::Deserialize)]
 pub struct Config {
     pub pattern: Vec<Pattern>,
@@ -44,6 +46,17 @@ pub struct Finding {
     pub severity: String,
 }
 
+// The one process this tool spawns. Panic contract: `git()` panics when `git`
+// cannot be spawned at all (not installed, `root` not a directory) - that is
+// `.expect("git failed")` on `Command::output`, deliberate and outside the
+// contract of the call sites, which all run inside a git worktree. A failed git
+// *command* (unknown ref, no such path) does not panic: it only yields empty
+// output, which the callers read as "nothing to report".
+// ==== Git plumbing ====
+
+/// Runs `git <args>` in `root` and returns its stdout (lossy UTF-8).
+/// Not total: panics when `git` cannot be spawned, i.e. outside a real worktree.
+/// A failing git command yields empty output instead. Total on any `args` in a worktree.
 pub fn git(root: &str, args: &[&str]) -> String {
     let out = Command::new("git")
         .args(args)
@@ -90,6 +103,15 @@ fn added_lines(root: &str, base: &str, refr: &str) -> HashMap<String, HashSet<us
     map
 }
 
+// ==== Scope matching ====
+
+/// True when `path` (a repo-relative `.rs` path) is in the `scope` glob of a
+/// pattern (`crates/**/*.rs`, `**/main.rs`, `**/*.rs`).
+///
+/// Total on any input: an empty `scope`, a `scope` without `*`, a trailing slash
+/// or an empty `path` all return a bool, never a panic. Domain of the stronger
+/// guarantee: the three glob shapes used by `known-patterns.toml`. Anything else
+/// is matched as a literal prefix + `.rs`, which is the documented fallback.
 pub fn scope_match(scope: &str, path: &str) -> bool {
     //  "**/main.rs" -> suffix; "**/*.rs" -> wildcard '*' + extension
     if let Some(suffix) = scope.strip_prefix("**/") {
@@ -105,11 +127,26 @@ pub fn scope_match(scope: &str, path: &str) -> bool {
     path.starts_with(prefix) && path.ends_with(".rs")
 }
 
+// ==== Configuration loading ====
+
+/// Loads `<root>/.vibe/review/known-patterns.toml`.
+///
+/// Domain: the contract is the one of the repository, so this is NOT total. It
+/// panics on a missing or unreadable file (`.expect("known-patterns.toml")`) and
+/// on invalid TOML or a missing required field
+/// (`.expect("parse known-patterns.toml")`). Both panics are intentional: the
+/// rule table is a reviewed repository asset, and every entry point of the tool
+/// (`main`, `watch`) calls this once at start-up, where a broken table must stop
+/// the tool rather than silently lint nothing. On the domain "a worktree of this
+/// repository with a valid `known-patterns.toml`", the function is total and the
+/// returned `Config` is never partial.
 pub fn load_config(root: &str) -> Config {
     let path = Path::new(root).join(".vibe/review/known-patterns.toml");
     toml::from_str(&std::fs::read_to_string(path).expect("known-patterns.toml"))
         .expect("parse known-patterns.toml")
 }
+
+// ==== Rule execution ====
 
 /// Runs all rules on the relevant files. Returns all findings.
 // rules::all() yields Box<dyn Rule>, so find() borrows a &Box<dyn Rule>: the explicit

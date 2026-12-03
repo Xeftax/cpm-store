@@ -37,29 +37,22 @@ struct Visitor {
     out: Vec<Candidate>,
 }
 
-impl<'ast> Visit<'ast> for Visitor {
-    // review: ignore duplicate-fn-bodies — syn visitor boilerplate, identical across rule files
-    fn visit_item_fn(&mut self, f: &'ast syn::ItemFn) {
-        if candidate_for(&f.vis, &f.sig, &f.attrs) {
+// The free function and the impl method are judged by the same predicate, so the
+// two `Visit` hooks come from one macro body (`rules::fn_pair_visitor!`): the
+// predicate stays written once, and nothing is duplicated in the scanned AST.
+fn_pair_visitor!(
+    Visitor,
+    (self, item),
+    pre: {
+        if candidate_for(&item.vis, &item.sig, &item.attrs) {
             self.out.push(Candidate {
-                line: line_of(&f.sig.ident),
+                line: line_of(&item.sig.ident),
                 violation: true,
             });
         }
-        syn::visit::visit_item_fn(self, f);
-    }
-
-    // review: ignore duplicate-fn-bodies — syn visitor boilerplate, identical across rule files
-    fn visit_impl_item_fn(&mut self, m: &'ast syn::ImplItemFn) {
-        if candidate_for(&m.vis, &m.sig, &m.attrs) {
-            self.out.push(Candidate {
-                line: line_of(&m.sig.ident),
-                violation: true,
-            });
-        }
-        syn::visit::visit_impl_item_fn(self, m);
-    }
-}
+    },
+    post: {},
+);
 
 impl Rule for TotalVsDomainContract {
     fn id(&self) -> &'static str {

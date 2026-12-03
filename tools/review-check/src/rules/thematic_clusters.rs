@@ -15,11 +15,11 @@ const MIN_CLUSTER: usize = 3;
 
 pub struct ThematicClusters;
 
+// ==== Rule entry point ====
 impl Rule for ThematicClusters {
     fn id(&self) -> &'static str {
         "thematic-clusters"
     }
-
     fn candidates(&self, ast: &syn::File, src: &str) -> Vec<Candidate> {
         // 1. all functions of the file: name -> line
         let mut fn_lines: HashMap<String, usize> = HashMap::new();
@@ -71,6 +71,8 @@ impl Rule for ThematicClusters {
             .collect()
     }
 }
+
+// ==== Call graph: callee collection and union-find ====
 
 /// Collects the names called (methods + functions) in a block.
 struct CallCollector {

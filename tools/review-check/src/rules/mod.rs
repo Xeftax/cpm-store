@@ -2,6 +2,80 @@
 //! (violation/compliant). Registration is factored here: adding a rule =
 //! one file in `rules/` + one line in `all()`.
 
+// ==== Boilerplate macros shared by the rule modules ====
+//
+// A `macro_rules!` body is a token stream, not parsed items: the boilerplate it
+// generates has one source of truth here and leaves the AST that the rules scan.
+// The definitions sit above the `mod` declarations so the modules below see them
+// textually.
+
+/// Generates one AST item-filter helper per `syn::Item` variant: iterate the
+/// items of a file, keep the ones of the given variant, yield them typed.
+///
+/// Invocation: `item_filters! { #[doc = "..."] name -> Variant as Type, ... }`
+/// (`Variant` is the `syn::Item` tuple-variant name, `Type` its payload type).
+macro_rules! item_filters {
+    ($( $(#[$meta:meta])* $name:ident -> $variant:ident as $ty:ty ),* $(,)?) => {
+        $(
+            $(#[$meta])*
+            pub fn $name(ast: &syn::File) -> impl Iterator<Item = &$ty> {
+                ast.items.iter().filter_map(|i: &syn::Item| match i {
+                    syn::Item::$variant(x) => Some(x),
+                    _ => None,
+                })
+            }
+        )*
+    };
+}
+
+/// Generates the pair of `syn::visit::Visit` hooks a rule needs to reach both a
+/// free function and an `impl` method: `visit_item_fn` and `visit_impl_item_fn`
+/// run the same `pre` statements on the item, drive the default walk (which owns
+/// the recursion, so no hook is skipped), then run the `post` statements.
+///
+/// The receiver and the walked item are named by the caller (`(self, item)`
+/// below): a `macro_rules!` expansion cannot hand its own `self` or its own
+/// binding to tokens coming from the invocation site, so both names must arrive
+/// as parameters to stay in one hygiene context. Consequence: `item.vis`,
+/// `item.sig` and `item.attrs` are usable in `pre` for either kind (both payload
+/// types carry them), and a binding opened in `pre` (`let outer = ...`) stays
+/// visible in `post`, since both are statements of the same function scope.
+/// `extra` passes any further `Visit` method verbatim into the same impl block —
+/// a trait impl cannot be split in two, so all hooks of one visitor are generated
+/// together.
+///
+/// Invocation:
+/// `fn_pair_visitor!(Visitor, (self, item), pre: { ... }, post: { ... })`, with an
+/// optional `, extra: { ... }` last.
+macro_rules! fn_pair_visitor {
+    (
+        $visitor:ident,
+        ($this:ident, $item:ident),
+        pre: { $($pre:tt)* },
+        post: { $($post:tt)* }
+        $(, extra: { $($extra:tt)* })?
+        $(,)?
+    ) => {
+        impl<'ast> syn::visit::Visit<'ast> for $visitor {
+            fn visit_item_fn(&mut $this, $item: &'ast syn::ItemFn) {
+                $($pre)*
+                syn::visit::visit_item_fn($this, $item);
+                $($post)*
+            }
+
+            fn visit_impl_item_fn(&mut $this, $item: &'ast syn::ImplItemFn) {
+                $($pre)*
+                syn::visit::visit_impl_item_fn($this, $item);
+                $($post)*
+            }
+
+            $($($extra)*)?
+        }
+    };
+}
+
+// ==== Rule modules (one file per rule) ====
+
 pub mod closure_params_typed;
 pub mod delegate_same_name;
 pub mod duplicate_fn_bodies;
@@ -20,8 +94,10 @@ pub mod thematic_clusters;
 pub mod total_vs_domain_contract;
 pub mod vendored_byte_exact;
 
+// ==== Registry: candidate, rule trait, rule table ====
+
 use syn::spanned::Spanned;
-use syn::{ImplItem, Item, ItemFn, ItemImpl, ItemStruct};
+use syn::{ImplItem, ItemImpl};
 
 /// A candidate item, with its status.
 #[derive(Debug)]
@@ -60,8 +136,9 @@ pub fn all() -> Vec<Box<dyn Rule>> {
     ]
 }
 
-// ── AST iteration helpers (factoring of the generic matches) ──────
+// ==== AST iteration helpers (factoring of the generic matches) ====
 
+/// First source line of a spanned node.
 pub fn line_of<T: Spanned>(n: &T) -> usize {
     n.span().start().line
 }
@@ -73,27 +150,18 @@ pub fn is_section_banner(l: &str) -> bool {
     t.starts_with("// ===") || t.starts_with("// ---")
 }
 
-pub fn structs(ast: &syn::File) -> impl Iterator<Item = &ItemStruct> {
-    ast.items.iter().filter_map(|i: &Item| match i {
-        Item::Struct(s) => Some(s),
-        _ => None,
-    })
+item_filters! {
+    #[doc = "Every `struct` declaration of the file."]
+    structs -> Struct as syn::ItemStruct,
+
+    #[doc = "Every free function of the file (`impl` methods excluded)."]
+    fns -> Fn as syn::ItemFn,
+
+    #[doc = "Every `impl` block of the file."]
+    impls -> Impl as syn::ItemImpl,
 }
 
-pub fn fns(ast: &syn::File) -> impl Iterator<Item = &ItemFn> {
-    ast.items.iter().filter_map(|i: &Item| match i {
-        Item::Fn(f) => Some(f),
-        _ => None,
-    })
-}
-
-pub fn impls(ast: &syn::File) -> impl Iterator<Item = &ItemImpl> {
-    ast.items.iter().filter_map(|i: &Item| match i {
-        Item::Impl(imp) => Some(imp),
-        _ => None,
-    })
-}
-
+/// Every method of every `impl` block of the file.
 pub fn impl_methods(ast: &syn::File) -> impl Iterator<Item = &syn::ImplItemFn> {
     impls(ast).flat_map(|imp: &ItemImpl| {
         imp.items.iter().filter_map(|s: &ImplItem| match s {
@@ -102,6 +170,8 @@ pub fn impl_methods(ast: &syn::File) -> impl Iterator<Item = &syn::ImplItemFn> {
         })
     })
 }
+
+// ==== Tests (one test per rule: the detection is pinned here) ====
 
 #[cfg(test)]
 mod tests {

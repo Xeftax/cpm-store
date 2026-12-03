@@ -22,7 +22,10 @@ impl Rule for ManualSerdeImpl {
                         },
                     )
                     .map(|seg: &syn::PathSegment| {
-                        seg.ident.to_string().to_lowercase().contains("serialize")
+                        seg.ident
+                            .to_string()
+                            .to_ascii_lowercase()
+                            .contains("serialize")
                     })
                     .unwrap_or(false)
             })

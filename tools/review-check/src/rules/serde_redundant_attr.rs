@@ -46,9 +46,21 @@ pub enum RenameRule {
     ScreamingKebabCase,
 }
 
-// ==== RenameRule: parsing + serde-exact application (field vs variant) ====
+/// The ident position a rename rule is applied to. serde applies `camelCase`
+/// differently to a struct field (`resource_url` -> `resourceUrl`) and to an enum
+/// variant (`DeletedObject` -> `deletedObject`), so the two contexts are a
+/// two-valued mode, not a `bool` parameter at the call sites.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum IdentKind {
+    Field,
+    Variant,
+}
 
+// ==== RenameRule: parsing + serde-exact application (field vs variant) ====
 impl RenameRule {
+    /// Parses a `rename_all` / `rename_all_fields` value (`"camelCase"`, ...).
+    /// Total: any other value (empty, non-ASCII, typo) returns `None`, no panic.
+    /// Domain of the serde_derive 1.0.229 parity claim: the literals of the body.
     pub fn parse(s: &str) -> Option<Self> {
         Some(match s {
             "lowercase" => Self::Lowercase,
@@ -63,33 +75,36 @@ impl RenameRule {
         })
     }
 
+    /// Applies the rule to a struct-field ident.
+    ///
+    /// Total on any input: no panic, no allocation failure path beyond `String`,
+    /// an empty ident and an ident made only of separators both come back as a
+    /// (possibly empty) string. Stronger guarantee on the domain of Rust field
+    /// idents (`[A-Za-z0-9_]+`, no leading digit): the output is byte-identical to
+    /// serde_derive 1.0.229's `RenameRule::apply_to_field`.
     pub fn apply_to_field(self, id: &str) -> String {
         match self {
-            Self::Lowercase => id.to_lowercase(),
-            Self::Uppercase => id.to_uppercase(),
+            Self::Lowercase => id.to_ascii_lowercase(),
+            Self::Uppercase => id.to_ascii_uppercase(),
             Self::PascalCase => id.split('_').map(capitalize).collect(),
-            Self::CamelCase => id
-                .split('_')
-                .enumerate()
-                .map(|(i, w): (usize, &str)| if i == 0 { w.to_string() } else { capitalize(w) })
-                .collect(),
+            Self::CamelCase => camel_from_snake(id),
             Self::SnakeCase => to_snake(id),
-            Self::ScreamingSnakeCase => to_snake(id).to_uppercase(),
+            Self::ScreamingSnakeCase => to_snake(id).to_ascii_uppercase(),
             Self::KebabCase => to_snake(id).replace('_', "-"),
-            Self::ScreamingKebabCase => to_snake(id).to_uppercase().replace('_', "-"),
+            Self::ScreamingKebabCase => to_snake(id).to_ascii_uppercase().replace('_', "-"),
         }
     }
 
+    /// Applies the rule to an enum-variant ident.
+    ///
+    /// Total on any input: same contract as [`Self::apply_to_field`] (no panic on
+    /// an empty ident). Stronger guarantee on the domain of Rust variant idents
+    /// (`PascalCase` as emitted by rustfmt): byte-identical to serde_derive
+    /// 1.0.229's `RenameRule::apply_to_variant`, i.e. identical to
+    /// `apply_to_field` except for `camelCase`, which lowercases the first word.
     pub fn apply_to_variant(self, id: &str) -> String {
         match self {
-            Self::CamelCase => {
-                let pascal: String = id.split('_').map(capitalize).collect();
-                let mut chars = pascal.chars();
-                match chars.next() {
-                    Some(f) => f.to_lowercase().collect::<String>() + chars.as_str(),
-                    None => pascal,
-                }
-            }
+            Self::CamelCase => camel_from_variant(id),
             _ => self.apply_to_field(id),
         }
     }
@@ -98,9 +113,15 @@ impl RenameRule {
     /// a word whose uppercase form is in `acronyms` is kept verbatim (e.g.
     /// `resource_url` -> `resourceURL` under camelCase). Mirrors
     /// `rest-json::case::RenameRule::apply_acronyms`.
-    pub fn apply_acronyms(self, id: &str, is_variant: bool, acronyms: &[String]) -> String {
+    ///
+    /// Total on any input: an empty acronym list, an empty ident and a list that
+    /// matches no word all return a plain string, never a panic. The serde parity
+    /// claim holds on the domain of Rust field/variant idents, restricted to the
+    /// two rules `#[rest_json(acronyms(...))]` supports (`PascalCase`,
+    /// `CamelCase`); every other rule falls back to its acronym-free application.
+    pub fn apply_acronyms(self, id: &str, kind: IdentKind, acronyms: &[String]) -> String {
         if acronyms.is_empty() || !matches!(self, Self::PascalCase | Self::CamelCase) {
-            return self.apply_to_variant_or_field(id, is_variant);
+            return self.apply_to_kind(id, kind);
         }
         let mapped: Vec<String> = to_snake(id)
             .split('_')
@@ -108,46 +129,71 @@ impl RenameRule {
                 acronyms
                     .iter()
                     .find(|a: &&String| a.eq_ignore_ascii_case(w))
-                    .map(|a: &String| a.clone())
-                    .unwrap_or_else(|| w.to_string())
+                    .map_or_else(|| w.to_string(), |a: &String| a.as_str().to_string())
             })
             .collect();
         match self {
             Self::PascalCase => mapped.iter().map(|w: &String| capitalize(w)).collect(),
-            Self::CamelCase if is_variant => {
-                let pascal: String = mapped.iter().map(|w: &String| capitalize(w)).collect();
-                let mut chars = pascal.chars();
-                match chars.next() {
-                    Some(f) => f.to_lowercase().collect::<String>() + chars.as_str(),
-                    None => pascal,
-                }
+            Self::CamelCase if kind == IdentKind::Variant => {
+                camel_from_pascal(&pascal_from_words(&mapped))
             }
-            Self::CamelCase => {
-                let mut it = mapped.iter();
-                match it.next() {
-                    Some(first) => {
-                        first.clone() + &it.map(|w: &String| capitalize(w)).collect::<String>()
-                    }
-                    None => String::new(),
-                }
-            }
-            _ => self.apply_to_variant_or_field(id, is_variant),
+            Self::CamelCase => camel_from_words(&mapped),
+            _ => self.apply_to_kind(id, kind),
         }
     }
 
-    fn apply_to_variant_or_field(self, id: &str, is_variant: bool) -> String {
-        if is_variant {
-            self.apply_to_variant(id)
-        } else {
-            self.apply_to_field(id)
+    /// Applies the rule to the ident of the requested position (`Field` /
+    /// `Variant`) — the single entry point of the two contexts.
+    fn apply_to_kind(self, id: &str, kind: IdentKind) -> String {
+        match kind {
+            IdentKind::Field => self.apply_to_field(id),
+            IdentKind::Variant => self.apply_to_variant(id),
         }
     }
+}
+
+// ---- Word-level helpers (one named algorithm per case conversion) ----
+
+/// camelCase of a snake_case field ident: `resource_url` -> `resourceUrl`.
+fn camel_from_snake(id: &str) -> String {
+    id.split('_')
+        .enumerate()
+        .map(|(i, w): (usize, &str)| if i == 0 { w.to_string() } else { capitalize(w) })
+        .collect()
+}
+
+/// camelCase of a `PascalCase` variant ident: `DeletedObject` -> `deletedObject`.
+fn camel_from_variant(id: &str) -> String {
+    camel_from_pascal(&id.split('_').map(capitalize).collect::<String>())
+}
+
+/// `PascalCase` words -> camelCase: `ResourceURL` -> `resourceURL`.
+fn camel_from_pascal(pascal: &str) -> String {
+    let mut chars = pascal.chars();
+    match chars.next() {
+        Some(f) => f.to_ascii_lowercase().to_string() + chars.as_str(),
+        None => pascal.to_string(),
+    }
+}
+
+/// camelCase of already-split words: `["resource", "URL"]` -> `resourceURL`.
+fn camel_from_words(words: &[String]) -> String {
+    let mut it = words.iter();
+    match it.next() {
+        Some(first) => first.clone() + &it.map(|w: &String| capitalize(w)).collect::<String>(),
+        None => String::new(),
+    }
+}
+
+/// `PascalCase` of already-split words: `["resource", "URL"]` -> `ResourceURL`.
+fn pascal_from_words(words: &[String]) -> String {
+    words.iter().map(|w: &String| capitalize(w)).collect()
 }
 
 fn capitalize(word: &str) -> String {
     let mut chars = word.chars();
     match chars.next() {
-        Some(f) => f.to_uppercase().collect::<String>() + chars.as_str(),
+        Some(f) => f.to_ascii_uppercase().to_string() + chars.as_str(),
         None => String::new(),
     }
 }
@@ -168,7 +214,7 @@ fn to_snake(id: &str) -> String {
                 out.push('_');
             }
         }
-        out.extend(c.to_lowercase());
+        out.push(c.to_ascii_lowercase());
     }
     out
 }
@@ -333,10 +379,10 @@ fn enums(ast: &syn::File) -> impl Iterator<Item = &ItemEnum> {
 
 // ==== Member checking (rules A/B/C/D) ====
 
-fn effective_name(ident: &str, cont: &ContainerAttrs, is_variant: bool) -> String {
+fn effective_name(ident: &str, cont: &ContainerAttrs, kind: IdentKind) -> String {
     let id = ident.strip_prefix("r#").unwrap_or(ident);
     match cont.rename_all {
-        Some(r) => r.apply_acronyms(id, is_variant, &cont.acronyms),
+        Some(r) => r.apply_acronyms(id, kind, &cont.acronyms),
         None => id.to_string(),
     }
 }
@@ -363,14 +409,14 @@ fn check_member(
     cont: &ContainerAttrs,
     attrs: &[Attribute],
     ident: &str,
-    is_variant: bool,
+    kind: IdentKind,
     src: &str,
 ) {
-    let eff = effective_name(ident, cont, is_variant);
+    let eff = effective_name(ident, cont, kind);
     let has_doc = attrs.iter().any(|a: &Attribute| a.path().is_ident("doc"));
     // A rename declared in the container's rest_json policy map is documented by
     // the policy itself (rule D satisfied).
-    let in_policy = cont.renames.get(ident).is_some();
+    let in_policy = cont.renames.contains_key(ident);
     for attr in serde_attrs(attrs) {
         let line = line_of(attr);
         let fa = parse_field_attrs(attr);
@@ -421,7 +467,7 @@ impl Rule for SerdeRedundantAttr {
                     &cont,
                     &field.attrs,
                     &field_ident(field, i),
-                    false,
+                    IdentKind::Field,
                     src,
                 );
             }
@@ -429,7 +475,14 @@ impl Rule for SerdeRedundantAttr {
         for e in enums(ast) {
             let cont = container_attrs(&e.attrs);
             for v in &e.variants {
-                check_member(&mut out, &cont, &v.attrs, &v.ident.to_string(), true, src);
+                check_member(
+                    &mut out,
+                    &cont,
+                    &v.attrs,
+                    &v.ident.to_string(),
+                    IdentKind::Variant,
+                    src,
+                );
                 let variant: &Variant = v;
                 for (i, field) in variant.fields.iter().enumerate() {
                     check_member(
@@ -437,7 +490,7 @@ impl Rule for SerdeRedundantAttr {
                         &cont,
                         &field.attrs,
                         &field_ident(field, i),
-                        false,
+                        IdentKind::Field,
                         src,
                     );
                 }
