@@ -15,6 +15,8 @@
 //! #[rest_json(acronyms("URL"))]                       // resource_url -> resourceURL
 //! #[rest_json(rename(disposition_type = "type"))]     // per-member wire override
 //! #[rest_json(rename_all = "snake_case", skip_none = false)]
+//! #[rest_json(de_with("Option<u64>" => "super::de_u64_or_str", "!Vec<u8>"))]
+//!                                                     // typed field rules (see Semantics)
 //! #[derive(Debug, Serialize, Deserialize)]
 //! pub struct Foo { pub resource_url: Option<String>, ... }
 //! ```
@@ -28,7 +30,23 @@
 //!   and is left untouched;
 //! - fields: with `skip_none` (default), every `Option<...>` field without its
 //!   own `skip_serializing_if` and without `flatten` gets
-//!   `skip_serializing_if = "Option::is_none"`.
+//!   `skip_serializing_if = "Option::is_none"`;
+//! - fields: with `de_with("pattern" => "path", ...)`, a field whose type
+//!   matches a pattern gets `#[serde(deserialize_with = "path")]`, plus
+//!   `#[serde(default)]` when the container has no container-level `default`:
+//!   a custom `deserialize_with` suppresses serde's implicit `Option`
+//!   missing-key handling, so without the emitted `default` a missing key
+//!   would be a hard error. Patterns match the whitespace-free type shape
+//!   (last path segment + generic arguments, looked through macro groups and
+//!   references); a pattern ending in `<` is a prefix match, any other pattern
+//!   must equal the type exactly, matching looks through generic arguments,
+//!   the shallowest then longest match wins, and two equally specific rules
+//!   are a compile error. A `"!pattern"` entry excludes that type from every
+//!   rule. A manual `deserialize_with` keeps the field hand-managed (nothing
+//!   is emitted for it), a manual `default` suppresses only the emitted
+//!   `default`, a manual `skip_serializing_if` blocks nothing, and `flatten`
+//!   fields never receive `de_with` attributes. Nothing is emitted on items
+//!   that do not derive `Deserialize`.
 //!
 //! A fully custom `fn(&str) -> String` rename cannot be evaluated at macro
 //! expansion time (same limitation as serde-rs/serde#2852): use the acronym
@@ -38,14 +56,16 @@
 #![forbid(unsafe_code)]
 
 use proc_macro::TokenStream;
-use quote::quote;
-use syn::{Attribute, Ident, Item, LitStr, Type, parse_macro_input};
+use quote::{ToTokens, quote};
+use syn::{
+    Attribute, GenericArgument, Ident, Item, LitStr, PathArguments, Type, parse_macro_input,
+};
 
 mod case;
 mod policy;
 
 use case::{IdentKind, RenameRule};
-use policy::Policy;
+use policy::{Policy, TypeShape, strip_ws};
 
 // ==== Proc-macro entry point ====
 
@@ -65,38 +85,43 @@ pub fn rest_json(attr: TokenStream, item: TokenStream) -> TokenStream {
 // ==== Expansion ====
 
 fn expand(policy: Policy, mut item: Item) -> syn::Result<proc_macro2::TokenStream> {
-    check_placement(&item)?;
+    let derives_deserialize = check_placement(&item)?;
     match &mut item {
         Item::Struct(item_struct) => {
             push_container_attr(&policy, &mut item_struct.attrs);
+            let cx = container_cx(&policy, &item_struct.attrs, derives_deserialize);
             for field in item_struct.fields.iter_mut() {
                 process_member(
                     &policy,
+                    &cx,
                     &mut field.attrs,
                     field.ident.as_ref(),
                     Some(&field.ty),
                     IdentKind::Field,
-                );
+                )?;
             }
         }
         Item::Enum(item_enum) => {
             push_container_attr(&policy, &mut item_enum.attrs);
+            let cx = container_cx(&policy, &item_enum.attrs, derives_deserialize);
             for variant in item_enum.variants.iter_mut() {
                 process_member(
                     &policy,
+                    &cx,
                     &mut variant.attrs,
                     Some(&variant.ident),
                     None,
                     IdentKind::Variant,
-                );
+                )?;
                 for field in variant.fields.iter_mut() {
                     process_member(
                         &policy,
+                        &cx,
                         &mut field.attrs,
                         field.ident.as_ref(),
                         Some(&field.ty),
                         IdentKind::Field,
-                    );
+                    )?;
                 }
             }
         }
@@ -113,7 +138,10 @@ fn expand(policy: Policy, mut item: Item) -> syn::Result<proc_macro2::TokenStrea
 /// `#[rest_json]` must sit above `#[derive(...)]`: attribute macros expand
 /// outside-in, so the derive is still visible here; below the derive it would
 /// have run already and the emitted `#[serde(...)]` attributes would be ignored.
-fn check_placement(item: &Item) -> syn::Result<()> {
+///
+/// Returns whether the item derives `Deserialize`: the `de_with` emission is
+/// mode-aware, a Serialize-only item receives nothing.
+fn check_placement(item: &Item) -> syn::Result<bool> {
     let attrs = match item {
         Item::Struct(s) => &s.attrs,
         Item::Enum(e) => &e.attrs,
@@ -124,23 +152,26 @@ fn check_placement(item: &Item) -> syn::Result<()> {
             ));
         }
     };
-    let derives_serde = attrs.iter().any(|attr: &Attribute| {
-        if !attr.path().is_ident("derive") {
-            return false;
-        }
-        let mut found = false;
+    let mut derives_serialize = false;
+    let mut derives_deserialize = false;
+    for attr in attrs
+        .iter()
+        .filter(|a: &&Attribute| a.path().is_ident("derive"))
+    {
         let _ = attr.parse_nested_meta(|meta: syn::meta::ParseNestedMeta| {
             if let Some(last) = meta.path.segments.last() {
-                if last.ident == "Serialize" || last.ident == "Deserialize" {
-                    found = true;
+                if last.ident == "Serialize" {
+                    derives_serialize = true;
+                }
+                if last.ident == "Deserialize" {
+                    derives_deserialize = true;
                 }
             }
             Ok(())
         });
-        found
-    });
-    if derives_serde {
-        Ok(())
+    }
+    if derives_serialize || derives_deserialize {
+        Ok(derives_deserialize)
     } else {
         Err(syn::Error::new_spanned(
             item,
@@ -150,6 +181,41 @@ fn check_placement(item: &Item) -> syn::Result<()> {
 }
 
 // ==== Container-level #[serde(...)] emission ====
+
+/// Container-level facts the member emission needs, computed once per item
+/// after `push_container_attr` has run.
+struct ContainerCx {
+    /// Whether the item derives `Deserialize`: `de_with` emits nothing on a
+    /// Serialize-only item.
+    derives_deserialize: bool,
+    /// Whether the container already has a `default` (forwarded through
+    /// `#[rest_json(default)]` or present in a manual container `#[serde(...)]`):
+    /// the policy then emits no field-level `default`.
+    has_default: bool,
+}
+
+fn container_cx(policy: &Policy, attrs: &[Attribute], derives_deserialize: bool) -> ContainerCx {
+    let (keys, _) = container_serde_keys(attrs);
+    let forwarded_default = policy
+        .forwarded
+        .iter()
+        .any(|tokens: &proc_macro2::TokenStream| {
+            syn::parse2::<syn::Meta>(tokens.clone())
+                .ok()
+                .and_then(|meta: syn::Meta| {
+                    meta.path().get_ident().map(|i: &syn::Ident| i.to_string())
+                })
+                .as_deref()
+                == Some("default")
+        });
+    ContainerCx {
+        derives_deserialize,
+        // `push_container_attr` runs first, so a forwarded `default` is already
+        // visible in `attrs`; the forwarded check also covers the case where a
+        // manual container attribute already carried the key.
+        has_default: keys.iter().any(|k: &String| k == "default") || forwarded_default,
+    }
+}
 
 /// Idents of the top-level keys of every existing container-level `#[serde(...)]`,
 /// plus whether a `rename_all` is already present (serde rejects duplicates).
@@ -217,20 +283,22 @@ fn rule_name(rule: RenameRule) -> &'static str {
 
 // ==== Member-level attribute emission ====
 
-/// Adds the policy's `rename` / `skip_serializing_if` attributes to one member
-/// (struct field or enum variant), leaving manual `#[serde(...)]` untouched.
+/// Adds the policy's `rename` / `skip_serializing_if` / `de_with` attributes to
+/// one member (struct field or enum variant), leaving manual `#[serde(...)]`
+/// untouched: a manual attribute only suppresses the emission for its own key.
 fn process_member(
     policy: &Policy,
+    cx: &ContainerCx,
     attrs: &mut Vec<Attribute>,
     ident: Option<&Ident>,
     ty: Option<&Type>,
     kind: IdentKind,
-) {
-    let (has_rename, has_skip, has_flatten) = member_serde_flags(attrs);
+) -> syn::Result<()> {
+    let flags = member_serde_flags(attrs);
     if let Some(ident) = ident {
         let raw = ident.to_string();
         let id = raw.strip_prefix("r#").unwrap_or(&raw).to_string();
-        if !has_rename {
+        if !flags.has_rename {
             if let Some(wire) = policy.renames.get(&id) {
                 let lit = LitStr::new(wire, ident.span());
                 attrs.push(syn::parse_quote!(#[serde(rename = #lit)]));
@@ -246,20 +314,54 @@ fn process_member(
     }
     if policy.skip_none
         && kind == IdentKind::Field
-        && !has_skip
-        && !has_flatten
+        && !flags.has_skip_serializing_if
+        && !flags.has_flatten
         && ty.is_some_and(is_option)
     {
         attrs.push(syn::parse_quote!(#[serde(skip_serializing_if = "Option::is_none")]));
     }
+    // de_with: only on plain fields of Deserialize-deriving items, never on
+    // `flatten` fields, and never over a manual `deserialize_with` (a
+    // hand-managed field keeps its exact current behavior).
+    if kind == IdentKind::Field
+        && cx.derives_deserialize
+        && !flags.has_flatten
+        && !flags.has_deserialize_with
+    {
+        if let Some(ty) = ty {
+            if let Some(path) = policy.resolve_de_with(&shape_of(ty))? {
+                let span = ident
+                    .map(|i: &Ident| i.span())
+                    .unwrap_or_else(proc_macro2::Span::call_site);
+                let lit = LitStr::new(&path, span);
+                attrs.push(syn::parse_quote!(#[serde(deserialize_with = #lit)]));
+                // A custom deserialize_with suppresses serde's implicit Option
+                // missing-key handling, so the default is emitted with it
+                // unless the container or the field already has one.
+                if !cx.has_default && !flags.has_default {
+                    attrs.push(syn::parse_quote!(#[serde(default)]));
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
-/// Flags of the member's existing `#[serde(...)]` attributes: explicit `rename`,
-/// any `skip_serializing_if`, and `flatten` (incompatible with skip_serializing_if).
-fn member_serde_flags(attrs: &[Attribute]) -> (bool, bool, bool) {
-    let mut has_rename = false;
-    let mut has_skip = false;
-    let mut has_flatten = false;
+/// Existing `#[serde(...)]` keys of one member, detected key by key so that a
+/// manual attribute only suppresses the policy emission for the same key.
+#[derive(Default)]
+struct MemberSerdeFlags {
+    has_rename: bool,
+    has_skip_serializing_if: bool,
+    has_flatten: bool,
+    has_default: bool,
+    has_deserialize_with: bool,
+}
+
+/// Reads the member's existing `#[serde(...)]` attributes into
+/// [`MemberSerdeFlags`].
+fn member_serde_flags(attrs: &[Attribute]) -> MemberSerdeFlags {
+    let mut flags = MemberSerdeFlags::default();
     for attr in attrs
         .iter()
         .filter(|a: &&Attribute| a.path().is_ident("serde"))
@@ -267,16 +369,56 @@ fn member_serde_flags(attrs: &[Attribute]) -> (bool, bool, bool) {
         let _ = attr.parse_nested_meta(|meta: syn::meta::ParseNestedMeta| {
             if let Some(ident) = meta.path.get_ident() {
                 match ident.to_string().as_str() {
-                    "rename" => has_rename = true,
-                    "skip_serializing_if" => has_skip = true,
-                    "flatten" => has_flatten = true,
+                    "rename" => flags.has_rename = true,
+                    "skip_serializing_if" => flags.has_skip_serializing_if = true,
+                    "flatten" => flags.has_flatten = true,
+                    "default" => flags.has_default = true,
+                    "deserialize_with" => flags.has_deserialize_with = true,
                     _ => {}
                 }
             }
             Ok(())
         });
     }
-    (has_rename, has_skip, has_flatten)
+    flags
+}
+
+/// Structural, whitespace-free shape of a field type for `de_with` matching:
+/// the last path segment plus its generic arguments, looked through invisible
+/// `macro_rules!` groups (`Type::Group`) and references. Module prefixes are
+/// dropped (`std::vec::Vec<T>` shapes as `Vec<T>`); non-path types (tuples,
+/// arrays, ...) fall back to their token stream with all whitespace stripped.
+fn shape_of(ty: &Type) -> TypeShape {
+    match ty {
+        // A field emitted by a `macro_rules!` expansion carries its type inside
+        // an invisible (None-delimited) group, which syn parses as `Type::Group`.
+        Type::Group(group) => shape_of(&group.elem),
+        // Look through references: `&Option<T>` fields are Option fields too.
+        Type::Reference(reference) => shape_of(&reference.elem),
+        Type::Path(type_path) if type_path.qself.is_none() => {
+            let Some(segment) = type_path.path.segments.last() else {
+                return TypeShape::leaf(&strip_ws(&ty.to_token_stream().to_string()));
+            };
+            let head = segment.ident.to_string();
+            match &segment.arguments {
+                PathArguments::AngleBracketed(arguments) => {
+                    let args = arguments
+                        .args
+                        .iter()
+                        .map(|arg: &GenericArgument| match arg {
+                            GenericArgument::Type(inner) => shape_of(inner),
+                            other => {
+                                TypeShape::leaf(&strip_ws(&other.to_token_stream().to_string()))
+                            }
+                        })
+                        .collect();
+                    TypeShape::node(&head, args)
+                }
+                _ => TypeShape::leaf(&head),
+            }
+        }
+        other => TypeShape::leaf(&strip_ws(&other.to_token_stream().to_string())),
+    }
 }
 
 fn is_option(ty: &Type) -> bool {
@@ -302,4 +444,131 @@ fn path_is_option(type_path: &syn::TypePath) -> bool {
             .segments
             .last()
             .is_some_and(|seg: &syn::PathSegment| seg.ident == "Option")
+}
+
+// ==== Tests ====
+
+#[cfg(test)]
+mod tests {
+    use super::shape_of;
+    use crate::policy::{Policy, TypeShape};
+    use quote::quote;
+
+    fn shape_of_str(source: &str) -> TypeShape {
+        let ty: syn::Type = syn::parse_str(source).expect("test type should parse");
+        shape_of(&ty)
+    }
+
+    #[test]
+    fn shape_drops_module_prefixes() {
+        assert_eq!(
+            shape_of_str("std::vec::Vec<String>").render(),
+            "Vec<String>"
+        );
+    }
+
+    #[test]
+    fn shape_looks_through_references() {
+        assert_eq!(shape_of_str("&Option<u64>").render(), "Option<u64>");
+    }
+
+    #[test]
+    fn shape_strips_whitespace_in_fallback_leaves() {
+        // `TokenStream::to_string()` re-inserts spaces (`(u64, String)`); the
+        // fallback leaf must strip them all.
+        assert_eq!(
+            shape_of_str("Option<(u64, String)>").render(),
+            "Option<(u64,String)>"
+        );
+        assert_eq!(shape_of_str("[u8; 16]").render(), "[u8;16]");
+    }
+
+    #[test]
+    fn shape_looks_through_invisible_groups() {
+        // A `macro_rules!` interpolation arrives as a None-delimited group,
+        // which syn parses as `Type::Group`.
+        let group = proc_macro2::Group::new(proc_macro2::Delimiter::None, quote!(Option<u64>));
+        let tokens = proc_macro2::TokenStream::from(proc_macro2::TokenTree::Group(group));
+        let ty: syn::Type = syn::parse2(tokens).expect("invisible group should parse as a type");
+        assert_eq!(shape_of(&ty).render(), "Option<u64>");
+    }
+
+    #[test]
+    fn de_with_resolution_end_to_end() {
+        let policy = Policy::parse2(quote!(de_with("Option<Vec<" => "a", "Vec<" => "b")))
+            .expect("policy should parse");
+        let shape = shape_of_str("Option<Vec<String>>");
+        assert_eq!(
+            policy.resolve_de_with(&shape).expect("resolution"),
+            Some("a".to_string())
+        );
+        let shape = shape_of_str("Vec<String>");
+        assert_eq!(
+            policy.resolve_de_with(&shape).expect("resolution"),
+            Some("b".to_string())
+        );
+    }
+
+    #[test]
+    fn de_with_emission_guards() {
+        use super::{ContainerCx, IdentKind, member_serde_flags, process_member};
+        use syn::{Attribute, Ident, Type};
+
+        let policy = Policy::parse2(quote!(de_with("Option<u64>" => "de_u64_or_str")))
+            .expect("policy should parse");
+        let ident: Ident = syn::parse_quote!(count);
+        let ty: Type = syn::parse_str("Option<u64>").expect("type should parse");
+        let deserialize = ContainerCx {
+            derives_deserialize: true,
+            has_default: false,
+        };
+
+        // Positive control: a plain field gets deserialize_with + default.
+        let mut attrs: Vec<Attribute> = Vec::new();
+        process_member(
+            &policy,
+            &deserialize,
+            &mut attrs,
+            Some(&ident),
+            Some(&ty),
+            IdentKind::Field,
+        )
+        .expect("member should expand");
+        let flags = member_serde_flags(&attrs);
+        assert!(flags.has_deserialize_with && flags.has_default);
+
+        // flatten guard: nothing de_with-related is emitted.
+        let mut attrs: Vec<Attribute> = vec![syn::parse_quote!(#[serde(flatten)])];
+        process_member(
+            &policy,
+            &deserialize,
+            &mut attrs,
+            Some(&ident),
+            Some(&ty),
+            IdentKind::Field,
+        )
+        .expect("member should expand");
+        let flags = member_serde_flags(&attrs);
+        assert!(!flags.has_deserialize_with && !flags.has_default);
+
+        // Serialize-only mode: no deserialize_with/default, but skip_none
+        // (serialize-side) still applies.
+        let serialize_only = ContainerCx {
+            derives_deserialize: false,
+            has_default: false,
+        };
+        let mut attrs: Vec<Attribute> = Vec::new();
+        process_member(
+            &policy,
+            &serialize_only,
+            &mut attrs,
+            Some(&ident),
+            Some(&ty),
+            IdentKind::Field,
+        )
+        .expect("member should expand");
+        let flags = member_serde_flags(&attrs);
+        assert!(!flags.has_deserialize_with && !flags.has_default);
+        assert!(flags.has_skip_serializing_if);
+    }
 }

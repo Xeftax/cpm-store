@@ -1,6 +1,8 @@
 //! Wire-format tests for the `#[rest_json]` expansion: each case asserts the
 //! exact JSON produced/consumed, so the lowering to `#[serde(...)]` is pinned.
 
+use std::collections::BTreeSet;
+
 use rest_json::rest_json;
 use serde::{Deserialize, Serialize};
 
@@ -66,6 +68,235 @@ generated! {
     last_mod_seq: Option<u64>,
     correlation_id: Option<String>,
 }
+
+// ==== Local de_with helpers ====
+//
+// The macro emits `deserialize_with = "path"` attributes that must resolve in
+// the deriving module; these mirror the cpm-core helpers (`one_or_many`,
+// `one_or_many_opt`, `one_or_many_set`, `de_u64_or_str`, `de_bool_or_str`,
+// `de_u16_or_str`) so each rule can be pinned end to end.
+
+/// Single value or array -> `Vec` (XML-to-JSON repeated-element rule).
+fn one_or_many<'de, T, D>(deserializer: D) -> Result<Vec<T>, D::Error>
+where
+    T: serde::de::DeserializeOwned,
+    D: serde::Deserializer<'de>,
+{
+    use serde::de::Error as _;
+    match serde_json::Value::deserialize(deserializer)? {
+        serde_json::Value::Array(items) => items
+            .into_iter()
+            .map(|item: serde_json::Value| serde_json::from_value(item).map_err(D::Error::custom))
+            .collect(),
+        other => serde_json::from_value(other)
+            .map(|v: T| vec![v])
+            .map_err(D::Error::custom),
+    }
+}
+
+/// Same as [`one_or_many`] but for an optional repeated element.
+fn one_or_many_opt<'de, T, D>(deserializer: D) -> Result<Option<Vec<T>>, D::Error>
+where
+    T: serde::de::DeserializeOwned,
+    D: serde::Deserializer<'de>,
+{
+    use serde::de::Error as _;
+    match Option::<serde_json::Value>::deserialize(deserializer)? {
+        None => Ok(None),
+        Some(serde_json::Value::Array(items)) => {
+            let mut out = Vec::with_capacity(items.len());
+            for item in items {
+                out.push(serde_json::from_value(item).map_err(D::Error::custom)?);
+            }
+            Ok(Some(out))
+        }
+        Some(other) => Ok(Some(vec![
+            serde_json::from_value(other).map_err(D::Error::custom)?,
+        ])),
+    }
+}
+
+/// Same as [`one_or_many`] but collects into a `BTreeSet`.
+fn one_or_many_set<'de, T, D>(deserializer: D) -> Result<BTreeSet<T>, D::Error>
+where
+    T: serde::de::DeserializeOwned + Ord,
+    D: serde::Deserializer<'de>,
+{
+    Ok(one_or_many(deserializer)?.into_iter().collect())
+}
+
+/// `u64` that XML-to-JSON conversions may render as a string.
+fn de_u64_or_str<'de, D>(deserializer: D) -> Result<Option<u64>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    use serde::de::Error as _;
+    match Option::<serde_json::Value>::deserialize(deserializer)? {
+        None => Ok(None),
+        Some(serde_json::Value::Number(n)) => n
+            .as_u64()
+            .map(Some)
+            .ok_or_else(|| D::Error::custom("invalid u64")),
+        Some(serde_json::Value::String(s)) => s
+            .parse::<u64>()
+            .map(Some)
+            .map_err(|_: std::num::ParseIntError| D::Error::custom("invalid u64")),
+        Some(_) => Err(D::Error::custom("invalid u64")),
+    }
+}
+
+/// `bool` that XML-to-JSON conversions may render as the string "true"/"false".
+fn de_bool_or_str<'de, D>(deserializer: D) -> Result<Option<bool>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    use serde::de::Error as _;
+    match Option::<serde_json::Value>::deserialize(deserializer)? {
+        None => Ok(None),
+        Some(serde_json::Value::Bool(b)) => Ok(Some(b)),
+        Some(serde_json::Value::String(s)) => match s.to_ascii_lowercase().as_str() {
+            "true" => Ok(Some(true)),
+            "false" => Ok(Some(false)),
+            _ => Err(D::Error::custom("invalid bool")),
+        },
+        Some(_) => Err(D::Error::custom("invalid bool")),
+    }
+}
+
+/// `u16` that XML-to-JSON conversions may render as a string (plain field,
+/// not `Option`).
+fn de_u16_or_str<'de, D>(deserializer: D) -> Result<u16, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    use serde::de::Error as _;
+    match serde_json::Value::deserialize(deserializer)? {
+        serde_json::Value::Number(n) => n
+            .as_u64()
+            .and_then(|v: u64| u16::try_from(v).ok())
+            .ok_or_else(|| D::Error::custom("invalid u16")),
+        serde_json::Value::String(s) => s
+            .parse::<u16>()
+            .map_err(|_: std::num::ParseIntError| D::Error::custom("invalid u16")),
+        _ => Err(D::Error::custom("invalid u16")),
+    }
+}
+
+/// Strict variant (numbers only) used to prove a manual `deserialize_with`
+/// keeps a field hand-managed: the de_with rule's helper would accept strings.
+fn de_u64_strict<'de, D>(deserializer: D) -> Result<Option<u64>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Option::<u64>::deserialize(deserializer)
+}
+
+// ==== de_with fixtures ====
+
+/// One field per rule of the six, plus two excluded `Vec<u8>` shapes. The
+/// container has NO `default`, so every matched field must also receive the
+/// emitted `default` (missing key would otherwise be a hard error).
+#[rest_json(de_with(
+    "Option<Vec<" => "one_or_many_opt",
+    "Vec<" => "one_or_many",
+    "BTreeSet<" => "one_or_many_set",
+    "Option<u64>" => "de_u64_or_str",
+    "Option<bool>" => "de_bool_or_str",
+    "u16" => "de_u16_or_str",
+    "!Vec<u8>",
+    "!Option<Vec<u8>>"
+))]
+#[derive(Debug, PartialEq, Serialize, Deserialize)]
+struct Typed {
+    names: Option<Vec<String>>,
+    tags: Vec<String>,
+    ids: BTreeSet<u64>,
+    count: Option<u64>,
+    flag: Option<bool>,
+    small: u16,
+    // Manual `default` only so the empty-object test can parse; the exclusions
+    // below are what keep these fields free of any `deserialize_with`.
+    #[serde(default)]
+    blob: Vec<u8>,
+    #[serde(default)]
+    opt_blob: Option<Vec<u8>>,
+}
+
+/// Manual field attributes win per key: a manual `default` suppresses only the
+/// emitted `default`, a manual `skip_serializing_if` blocks nothing, and a
+/// manual `deserialize_with` keeps the field hand-managed entirely.
+#[rest_json(de_with("Option<u64>" => "de_u64_or_str", "Vec<" => "one_or_many"))]
+#[derive(Debug, PartialEq, Serialize, Deserialize)]
+struct ManualKeys {
+    #[serde(default)]
+    count: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    other: Option<u64>,
+    #[serde(default, deserialize_with = "de_u64_strict")]
+    manual: Option<u64>,
+    tags: Vec<String>,
+}
+
+/// Container WITH `default`: the rule still emits `deserialize_with`, but no
+/// field-level `default` (the container default fills missing keys).
+#[rest_json(default, de_with("Option<u64>" => "de_u64_or_str"))]
+#[derive(Debug, PartialEq, Serialize, Deserialize)]
+struct WithContainerDefault {
+    count: Option<u64>,
+    name: Option<String>,
+}
+
+/// A non-derived `Default` makes the container default observable: a
+/// field-level `default` emitted by the policy would shadow it with `None`.
+impl Default for WithContainerDefault {
+    fn default() -> Self {
+        Self {
+            count: Some(99),
+            name: Some("default".into()),
+        }
+    }
+}
+
+/// Serialize-only item: `de_with` must emit nothing (no `Deserialize` derive).
+#[rest_json(de_with("Option<u64>" => "de_u64_or_str"))]
+#[derive(Debug, PartialEq, Serialize)]
+struct SerializeOnly {
+    count: Option<u64>,
+}
+
+/// Struct generated by a `macro_rules!` expansion, carrying `de_with` rules:
+/// the interpolated `$ty:ty` types arrive inside invisible groups, which the
+/// matching must look through (companion of the `generated!` fixture above).
+macro_rules! generated_typed {
+    ($($field:ident : $ty:ty),* $(,)?) => {
+        #[rest_json(de_with("Option<u64>" => "de_u64_or_str", "Vec<" => "one_or_many"))]
+        #[derive(Debug, PartialEq, Serialize, Deserialize)]
+        struct GeneratedTyped {
+            $($field: $ty,)*
+        }
+    };
+}
+
+generated_typed! {
+    count: Option<u64>,
+    tags: Vec<String>,
+}
+
+/// Source-level spacing variants (`Vec < String >`) lex to the same tokens;
+/// the matching normalizes types whitespace-free, so the rule still fires.
+/// `rustfmt::skip` keeps the unusual spacing intact for the test.
+#[rustfmt::skip]
+macro_rules! spaced {
+    () => {
+        #[rest_json(de_with("Vec<" => "one_or_many"))]
+        #[derive(Debug, PartialEq, Serialize, Deserialize)]
+        struct Spaced {
+            tags: Vec < String >,
+        }
+    };
+}
+
+spaced!();
 
 // ==== Tests ====
 
@@ -140,4 +371,181 @@ fn macro_generated_fields_keep_the_policy() {
     // Acronym applied and both None fields skipped, exactly as on a hand-written
     // struct: the interpolated `$ty:ty` group does not hide the `Option<...>`.
     assert_eq!(v, serde_json::json!({"resourceURL": "u"}));
+}
+
+// ==== de_with tests ====
+
+#[test]
+fn de_with_rules_fire_per_type() {
+    // Single values are accepted where arrays are expected (one_or_many
+    // family), strings where numbers are expected (de_*_or_str family).
+    let back: Typed = serde_json::from_value(serde_json::json!({
+        "names": "a",
+        "tags": ["x", "y"],
+        "ids": 7,
+        "count": "42",
+        "flag": "true",
+        "small": "5",
+        "blob": [1, 2],
+        "optBlob": null
+    }))
+    .unwrap();
+    assert_eq!(back.names, Some(vec!["a".to_string()]));
+    assert_eq!(back.tags, vec!["x".to_string(), "y".to_string()]);
+    assert_eq!(back.ids, BTreeSet::from([7]));
+    assert_eq!(back.count, Some(42));
+    assert_eq!(back.flag, Some(true));
+    assert_eq!(back.small, 5);
+    assert_eq!(back.blob, vec![1, 2]);
+    assert_eq!(back.opt_blob, None);
+}
+
+#[test]
+fn de_with_fields_serialize_normally() {
+    // deserialize_with only affects deserialization; skip_none is unchanged.
+    let v = serde_json::to_value(Typed {
+        names: None,
+        tags: vec!["x".into()],
+        ids: BTreeSet::from([7]),
+        count: Some(42),
+        flag: None,
+        small: 5,
+        blob: vec![1, 2],
+        opt_blob: None,
+    })
+    .unwrap();
+    assert_eq!(
+        v,
+        serde_json::json!({
+            "tags": ["x"],
+            "ids": [7],
+            "count": 42,
+            "small": 5,
+            "blob": [1, 2]
+        })
+    );
+}
+
+#[test]
+fn de_with_emits_default_when_container_has_none() {
+    // Every matched field also received `default`: an empty object parses
+    // instead of failing with "missing field" (serde probe: a custom
+    // deserialize_with without default makes a missing key a hard error).
+    let back: Typed = serde_json::from_value(serde_json::json!({})).unwrap();
+    assert_eq!(
+        back,
+        Typed {
+            names: None,
+            tags: Vec::new(),
+            ids: BTreeSet::new(),
+            count: None,
+            flag: None,
+            small: 0,
+            blob: Vec::new(),
+            opt_blob: None,
+        }
+    );
+}
+
+#[test]
+fn de_with_exclusion_blocks_the_rule() {
+    // `blob`/`opt_blob` match the "Vec<"/"Option<Vec<" patterns, but the
+    // "!Vec<u8>"/"!Option<Vec<u8>>" exclusions suppress them: a bare number
+    // (which one_or_many would accept as a single element) is rejected.
+    // Keys are camelCase ("optBlob"), unknown keys are ignored by serde.
+    let valid: Typed = serde_json::from_value(serde_json::json!({
+        "names": null, "tags": [], "ids": [], "count": null, "flag": null,
+        "small": 1, "blob": [5], "optBlob": [6]
+    }))
+    .unwrap();
+    assert_eq!(valid.blob, vec![5]);
+    assert_eq!(valid.opt_blob, Some(vec![6]));
+    let blob_err = serde_json::from_value::<Typed>(serde_json::json!({
+        "names": null, "tags": [], "ids": [], "count": null, "flag": null,
+        "small": 1, "blob": 5, "optBlob": null
+    }));
+    assert!(blob_err.is_err());
+    let opt_blob_err = serde_json::from_value::<Typed>(serde_json::json!({
+        "names": null, "tags": [], "ids": [], "count": null, "flag": null,
+        "small": 1, "blob": [], "optBlob": 5
+    }));
+    assert!(opt_blob_err.is_err());
+}
+
+#[test]
+fn manual_field_attributes_win_per_key() {
+    // Manual `default` does not block the rule's deserialize_with (a string
+    // count parses), and no duplicate `default` is emitted (else compile error).
+    let back: ManualKeys =
+        serde_json::from_value(serde_json::json!({ "count": "42", "tags": [] })).unwrap();
+    assert_eq!(back.count, Some(42));
+    // A manual skip_serializing_if does not block the de_with emission.
+    let back: ManualKeys =
+        serde_json::from_value(serde_json::json!({ "other": "7", "tags": [] })).unwrap();
+    assert_eq!(back.other, Some(7));
+    // Missing keys fill via the defaults (manual or emitted; no container
+    // default here).
+    let back: ManualKeys = serde_json::from_value(serde_json::json!({})).unwrap();
+    assert_eq!(back.count, None); // manual default
+    assert_eq!(back.other, None); // emitted default
+    assert_eq!(back.manual, None); // manual default
+    assert_eq!(back.tags, Vec::<String>::new()); // emitted default
+    // The manual deserialize_with keeps the field hand-managed: a string is
+    // rejected where the de_with rule's helper would have accepted it.
+    let err =
+        serde_json::from_value::<ManualKeys>(serde_json::json!({ "manual": "42", "tags": [] }));
+    assert!(err.is_err());
+    let back: ManualKeys =
+        serde_json::from_value(serde_json::json!({ "manual": 42, "tags": [] })).unwrap();
+    assert_eq!(back.manual, Some(42));
+    // Serialization: skip_none skips every None Option field (the manual skip
+    // on `other` is redundant with the policy's), `tags` stays.
+    let v = serde_json::to_value(ManualKeys {
+        count: None,
+        other: None,
+        manual: None,
+        tags: vec![],
+    })
+    .unwrap();
+    assert_eq!(v, serde_json::json!({ "tags": [] }));
+}
+
+#[test]
+fn de_with_emits_no_default_when_container_has_one() {
+    // The container `default` fills missing keys from `Default::default()`;
+    // had the policy also emitted a field-level `default` on `count`, the
+    // field default (None) would shadow the container default (Some(99)).
+    let back: WithContainerDefault = serde_json::from_value(serde_json::json!({})).unwrap();
+    assert_eq!(back.count, Some(99));
+    assert_eq!(back.name.as_deref(), Some("default"));
+    // The rule still fires on present keys.
+    let back: WithContainerDefault =
+        serde_json::from_value(serde_json::json!({ "count": "42" })).unwrap();
+    assert_eq!(back.count, Some(42));
+}
+
+#[test]
+fn de_with_emits_nothing_without_deserialize_derive() {
+    // No `Deserialize` derive -> no deserialize_with/default emission; the
+    // struct still compiles and serializes (skip_none unchanged).
+    let v = serde_json::to_value(SerializeOnly { count: Some(3) }).unwrap();
+    assert_eq!(v, serde_json::json!({ "count": 3 }));
+    let v = serde_json::to_value(SerializeOnly { count: None }).unwrap();
+    assert_eq!(v, serde_json::json!({}));
+}
+
+#[test]
+fn de_with_fires_on_macro_generated_fields() {
+    // Without looking through the invisible `$ty` group no rule would match,
+    // and `"42"` / `"a"` would fail to parse as `u64` / `Vec<String>`.
+    let back: GeneratedTyped =
+        serde_json::from_value(serde_json::json!({ "count": "42", "tags": "a" })).unwrap();
+    assert_eq!(back.count, Some(42));
+    assert_eq!(back.tags, vec!["a".to_string()]);
+}
+
+#[test]
+fn de_with_matches_despite_source_spacing() {
+    let back: Spaced = serde_json::from_value(serde_json::json!({ "tags": "a" })).unwrap();
+    assert_eq!(back.tags, vec!["a".to_string()]);
 }
