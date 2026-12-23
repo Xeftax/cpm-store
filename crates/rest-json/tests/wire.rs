@@ -145,6 +145,16 @@ where
     }
 }
 
+/// Lexical form of an xsd:boolean: `"true"` / `"false"` in any case. The
+/// error carries no value: the caller maps it to its own message.
+fn xsd_bool_str<E: serde::de::Error>(s: &str) -> Result<bool, E> {
+    match s.to_ascii_lowercase().as_str() {
+        "true" => Ok(true),
+        "false" => Ok(false),
+        _ => Err(E::custom("invalid bool")),
+    }
+}
+
 /// `bool` that XML-to-JSON conversions may render as the string "true"/"false".
 fn de_bool_or_str<'de, D>(deserializer: D) -> Result<Option<bool>, D::Error>
 where
@@ -154,11 +164,7 @@ where
     match Option::<serde_json::Value>::deserialize(deserializer)? {
         None => Ok(None),
         Some(serde_json::Value::Bool(b)) => Ok(Some(b)),
-        Some(serde_json::Value::String(s)) => match s.to_ascii_lowercase().as_str() {
-            "true" => Ok(Some(true)),
-            "false" => Ok(Some(false)),
-            _ => Err(D::Error::custom("invalid bool")),
-        },
+        Some(serde_json::Value::String(s)) => xsd_bool_str::<D::Error>(&s).map(Some),
         Some(_) => Err(D::Error::custom("invalid bool")),
     }
 }

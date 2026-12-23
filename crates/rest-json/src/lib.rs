@@ -45,8 +45,8 @@
 //!   rule. A manual `deserialize_with` keeps the field hand-managed (nothing
 //!   is emitted for it), a manual `default` suppresses only the emitted
 //!   `default`, a manual `skip_serializing_if` blocks nothing, and `flatten`
-//!   fields never receive `de_with` attributes. Nothing is emitted on items
-//!   that do not derive `Deserialize`.
+//!   fields never receive `de_with` attributes. Nothing de_with-related is
+//!   emitted on items that do not derive `Deserialize`.
 //!
 //! A fully custom `fn(&str) -> String` rename cannot be evaluated at macro
 //! expansion time (same limitation as serde-rs/serde#2852): use the acronym
@@ -85,11 +85,11 @@ pub fn rest_json(attr: TokenStream, item: TokenStream) -> TokenStream {
 // ==== Expansion ====
 
 fn expand(policy: Policy, mut item: Item) -> syn::Result<proc_macro2::TokenStream> {
-    let derives_deserialize = check_placement(&item)?;
+    let mode = check_placement(&item)?;
     match &mut item {
         Item::Struct(item_struct) => {
             push_container_attr(&policy, &mut item_struct.attrs);
-            let cx = container_cx(&policy, &item_struct.attrs, derives_deserialize);
+            let cx = container_cx(&policy, &item_struct.attrs, mode);
             for field in item_struct.fields.iter_mut() {
                 process_member(
                     &policy,
@@ -103,7 +103,7 @@ fn expand(policy: Policy, mut item: Item) -> syn::Result<proc_macro2::TokenStrea
         }
         Item::Enum(item_enum) => {
             push_container_attr(&policy, &mut item_enum.attrs);
-            let cx = container_cx(&policy, &item_enum.attrs, derives_deserialize);
+            let cx = container_cx(&policy, &item_enum.attrs, mode);
             for variant in item_enum.variants.iter_mut() {
                 process_member(
                     &policy,
@@ -139,9 +139,9 @@ fn expand(policy: Policy, mut item: Item) -> syn::Result<proc_macro2::TokenStrea
 /// outside-in, so the derive is still visible here; below the derive it would
 /// have run already and the emitted `#[serde(...)]` attributes would be ignored.
 ///
-/// Returns whether the item derives `Deserialize`: the `de_with` emission is
-/// mode-aware, a Serialize-only item receives nothing.
-fn check_placement(item: &Item) -> syn::Result<bool> {
+/// Returns the derives the item carries ([`DeriveMode`]): the `de_with`
+/// emission is mode-aware, a Serialize-only item receives nothing.
+fn check_placement(item: &Item) -> syn::Result<DeriveMode> {
     let attrs = match item {
         Item::Struct(s) => &s.attrs,
         Item::Enum(e) => &e.attrs,
@@ -171,7 +171,11 @@ fn check_placement(item: &Item) -> syn::Result<bool> {
         });
     }
     if derives_serialize || derives_deserialize {
-        Ok(derives_deserialize)
+        Ok(if derives_deserialize {
+            DeriveMode::Deserialize
+        } else {
+            DeriveMode::SerializeOnly
+        })
     } else {
         Err(syn::Error::new_spanned(
             item,
@@ -182,19 +186,30 @@ fn check_placement(item: &Item) -> syn::Result<bool> {
 
 // ==== Container-level #[serde(...)] emission ====
 
+/// Which serde derives the item carries. `de_with` is mode-aware: it emits
+/// only on items that derive `Deserialize`; a Serialize-only item receives
+/// nothing de_with-related (`skip_none` still applies on the serialize side).
+/// Named enum rather than a `bool` parameter: `f(x, true)` reads as nothing
+/// at the call site.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DeriveMode {
+    SerializeOnly,
+    Deserialize,
+}
+
 /// Container-level facts the member emission needs, computed once per item
 /// after `push_container_attr` has run.
 struct ContainerCx {
-    /// Whether the item derives `Deserialize`: `de_with` emits nothing on a
+    /// The derives the item carries: `de_with` emits nothing on a
     /// Serialize-only item.
-    derives_deserialize: bool,
+    mode: DeriveMode,
     /// Whether the container already has a `default` (forwarded through
     /// `#[rest_json(default)]` or present in a manual container `#[serde(...)]`):
     /// the policy then emits no field-level `default`.
     has_default: bool,
 }
 
-fn container_cx(policy: &Policy, attrs: &[Attribute], derives_deserialize: bool) -> ContainerCx {
+fn container_cx(policy: &Policy, attrs: &[Attribute], mode: DeriveMode) -> ContainerCx {
     let (keys, _) = container_serde_keys(attrs);
     let forwarded_default = policy
         .forwarded
@@ -209,7 +224,7 @@ fn container_cx(policy: &Policy, attrs: &[Attribute], derives_deserialize: bool)
                 == Some("default")
         });
     ContainerCx {
-        derives_deserialize,
+        mode,
         // `push_container_attr` runs first, so a forwarded `default` is already
         // visible in `attrs`; the forwarded check also covers the case where a
         // manual container attribute already carried the key.
@@ -324,7 +339,7 @@ fn process_member(
     // `flatten` fields, and never over a manual `deserialize_with` (a
     // hand-managed field keeps its exact current behavior).
     if kind == IdentKind::Field
-        && cx.derives_deserialize
+        && cx.mode == DeriveMode::Deserialize
         && !flags.has_flatten
         && !flags.has_deserialize_with
     {
@@ -395,29 +410,33 @@ fn shape_of(ty: &Type) -> TypeShape {
         Type::Group(group) => shape_of(&group.elem),
         // Look through references: `&Option<T>` fields are Option fields too.
         Type::Reference(reference) => shape_of(&reference.elem),
-        Type::Path(type_path) if type_path.qself.is_none() => {
-            let Some(segment) = type_path.path.segments.last() else {
-                return TypeShape::leaf(&strip_ws(&ty.to_token_stream().to_string()));
-            };
-            let head = segment.ident.to_string();
-            match &segment.arguments {
-                PathArguments::AngleBracketed(arguments) => {
-                    let args = arguments
-                        .args
-                        .iter()
-                        .map(|arg: &GenericArgument| match arg {
-                            GenericArgument::Type(inner) => shape_of(inner),
-                            other => {
-                                TypeShape::leaf(&strip_ws(&other.to_token_stream().to_string()))
-                            }
-                        })
-                        .collect();
-                    TypeShape::node(&head, args)
-                }
-                _ => TypeShape::leaf(&head),
-            }
-        }
+        Type::Path(type_path) if type_path.qself.is_none() => path_shape(ty, type_path),
         other => TypeShape::leaf(&strip_ws(&other.to_token_stream().to_string())),
+    }
+}
+
+/// Shape of a plain path type: the last segment plus its generic arguments,
+/// each argument shaped recursively. Module prefixes are dropped
+/// (`std::vec::Vec<T>` shapes as `Vec<T>`); a path without a last segment
+/// falls back to the whitespace-stripped token stream.
+fn path_shape(ty: &Type, type_path: &syn::TypePath) -> TypeShape {
+    let Some(segment) = type_path.path.segments.last() else {
+        return TypeShape::leaf(&strip_ws(&ty.to_token_stream().to_string()));
+    };
+    let head = segment.ident.to_string();
+    match &segment.arguments {
+        PathArguments::AngleBracketed(arguments) => {
+            let args = arguments
+                .args
+                .iter()
+                .map(|arg: &GenericArgument| match arg {
+                    GenericArgument::Type(inner) => shape_of(inner),
+                    other => TypeShape::leaf(&strip_ws(&other.to_token_stream().to_string())),
+                })
+                .collect();
+            TypeShape::node(&head, args)
+        }
+        _ => TypeShape::leaf(&head),
     }
 }
 
@@ -511,7 +530,7 @@ mod tests {
 
     #[test]
     fn de_with_emission_guards() {
-        use super::{ContainerCx, IdentKind, member_serde_flags, process_member};
+        use super::{ContainerCx, DeriveMode, IdentKind, member_serde_flags, process_member};
         use syn::{Attribute, Ident, Type};
 
         let policy = Policy::parse2(quote!(de_with("Option<u64>" => "de_u64_or_str")))
@@ -519,7 +538,7 @@ mod tests {
         let ident: Ident = syn::parse_quote!(count);
         let ty: Type = syn::parse_str("Option<u64>").expect("type should parse");
         let deserialize = ContainerCx {
-            derives_deserialize: true,
+            mode: DeriveMode::Deserialize,
             has_default: false,
         };
 
@@ -554,7 +573,7 @@ mod tests {
         // Serialize-only mode: no deserialize_with/default, but skip_none
         // (serialize-side) still applies.
         let serialize_only = ContainerCx {
-            derives_deserialize: false,
+            mode: DeriveMode::SerializeOnly,
             has_default: false,
         };
         let mut attrs: Vec<Attribute> = Vec::new();

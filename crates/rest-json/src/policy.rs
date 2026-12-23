@@ -87,6 +87,8 @@ impl TypeShape {
         }
     }
 
+    // ---- Rendering: the whitespace-free string the de_with matching below
+    // ---- compares patterns against (node_matches / match_depth call render).
     /// Renders the shape as a whitespace-free type string
     /// (`Option<Vec<String>>`).
     pub fn render(&self) -> String {
@@ -113,6 +115,8 @@ impl Policy {
         Self::parse2(attr.into())
     }
 
+    // ---- Core parsing: the proc_macro2 entry the unit tests drive (parse
+    // ---- delegates to it; apply_meta / apply_de_with hang off it).
     /// Same as [`Policy::parse`] but from a `proc_macro2` stream, so the
     /// parsing logic is unit-testable outside a proc-macro expansion (the
     /// `proc_macro` API panics outside one).

@@ -142,8 +142,9 @@ pub(crate) use blob_json;
 /// invocation, like the other wire macros of this module):
 ///
 /// - `cpm_wire! { item }` — policy without a container `default`: a field
-///   matching a rule gets its `deserialize_with` plus the `default` that a
-///   custom deserializer suppresses on absent keys;
+///   matching a rule gets its `deserialize_with` plus the `default` that
+///   compensates the implicit Option handling a custom deserializer
+///   suppresses;
 /// - `cpm_wire! { default item }` — forwards `default` to the container, so
 ///   a matching field gets only its `deserialize_with` (the container
 ///   default fills absent keys);

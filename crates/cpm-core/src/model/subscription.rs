@@ -123,4 +123,18 @@ mod tests {
         let sub2: NmsSubscription = serde_json::from_value(v1.clone()).unwrap();
         assert_eq!(serde_json::to_value(&sub2).unwrap(), v1);
     }
+
+    #[test]
+    fn subscription_absent_relaxed_fields_parse_to_none() {
+        // `NmsSubscription` has no container default: the de_with rules of the
+        // `cpm_wire!` policy emit their own `default` on the relaxed fields, so
+        // an absent key parses to `None` for them too.
+        let sub: NmsSubscription = serde_json::from_value(serde_json::json!({
+            "callbackReference": {"notifyURL": "http://client.example.com/nms/notifications/1"}
+        }))
+        .unwrap();
+        assert!(sub.index.is_none());
+        assert!(sub.inline_imdn.is_none());
+        assert!(sub.object_attribute_names.is_none());
+    }
 }

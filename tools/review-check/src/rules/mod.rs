@@ -421,6 +421,21 @@ struct W {
     }
 
     #[test]
+    fn serde_redundant_attr_folds_rest_json_de_with() {
+        let r = serde_redundant_attr::SerdeRedundantAttr;
+        // The de_with argument (one rule + one exclusion) must be consumed by
+        // parse_rest_json: a `default` forwarded AFTER it is still folded, so
+        // the bare field default stays redundant (rule C). Without the de_with
+        // branch the nested-meta parse stops at de_with and `default` is lost.
+        let src = "#[rest_json(de_with(\"Option<Vec<\" => \"super::one_or_many_opt\", \"!Vec<u8>\"), default)]\nstruct A {\n    #[serde(default)]\n    items: Option<Vec<String>>,\n}";
+        assert_eq!(violations(&r, src), vec![3]);
+        // de_with alone folds no container default: the field default is
+        // meaningful, nothing is flagged.
+        let src_nodef = "#[rest_json(de_with(\"Option<Vec<\" => \"super::one_or_many_opt\", \"!Vec<u8>\"))]\nstruct B {\n    #[serde(default)]\n    items: Option<Vec<String>>,\n}";
+        assert!(violations(&r, src_nodef).is_empty());
+    }
+
+    #[test]
     fn delegate_detects_same_name_method_call_only() {
         let r = delegate_same_name::DelegateSameName;
         // violation: fn len(&self) { self.0.len() }  (same name on both sides)
