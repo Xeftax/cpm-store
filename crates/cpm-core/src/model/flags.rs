@@ -9,10 +9,11 @@
 use std::collections::BTreeSet;
 use std::ops::{Deref, DerefMut};
 
+use rest_json::rest_json;
 use serde::Deserialize;
 
 use super::wire::strip_leading_backslashes;
-use super::{wire_enum, wire_sorted_map};
+use super::{cpm_wire, wire_enum, wire_sorted_map};
 
 // ==== 1. MetadataFlag — REST-NMS Appendix H "Flag Names Table" ====
 
@@ -53,20 +54,22 @@ wire_enum! {
 
 // ==== 2. FlagList — REST-NMS §5.3.2.4 "Type: FlagList" ====
 
-/// `FlagList` — REST-NMS §5.3.2.4 "Type: FlagList".
-///
-/// JSON shape: `{"flag": ["\\Seen", "\\Flagged"]}`. Duplicates are ignored and
-/// order is not preserved (REST-NMS §5.3.2.4), hence the `BTreeSet`.
-///
-/// Named struct (not a newtype): the derive alone produces the `"flag"` key.
-/// `Deref`/`DerefMut<Target = BTreeSet<MetadataFlag>>` generate
-/// `contains/insert/remove/len/iter/is_empty/...` — no insertion invariant
-/// to protect here (unlike `AttributeList`, REST-NMS §5.3.2.6), so
-/// DerefMut is safe: the BTreeSet itself preserves uniqueness.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
-pub struct FlagList {
-    #[serde(default, deserialize_with = "super::one_or_many_set")]
-    flag: BTreeSet<MetadataFlag>,
+cpm_wire! {
+    /// `FlagList` — REST-NMS §5.3.2.4 "Type: FlagList".
+    ///
+    /// JSON shape: `{"flag": ["\\Seen", "\\Flagged"]}`. Duplicates are ignored and
+    /// order is not preserved (REST-NMS §5.3.2.4), hence the `BTreeSet`.
+    ///
+    /// Named struct (not a newtype): the field name is already the wire key
+    /// (`flag`), so the policy renames nothing; its `BTreeSet<` rule covers the
+    /// single-element form on parse. `Deref`/`DerefMut<Target = BTreeSet<MetadataFlag>>`
+    /// generate `contains/insert/remove/len/iter/is_empty/...` — no insertion
+    /// invariant to protect here (unlike `AttributeList`, REST-NMS §5.3.2.6), so
+    /// DerefMut is safe: the BTreeSet itself preserves uniqueness.
+    #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+    pub struct FlagList {
+        flag: BTreeSet<MetadataFlag>,
+    }
 }
 
 // ---- Construction: From (idiomatic conversion, .into()) + new (explicit call) ----
@@ -190,6 +193,21 @@ mod tests {
         let back: FlagList = serde_json::from_value(v).unwrap();
         assert!(back.contains(&MetadataFlag::Seen));
         assert!(back.contains(&MetadataFlag::Flagged));
+    }
+
+    #[test]
+    fn flag_list_accepts_a_bare_element() {
+        // The `BTreeSet<` rule of the `cpm_wire!` policy (formerly a manual
+        // `one_or_many_set` on the field): a single flag may arrive as a bare
+        // string instead of an array (XML-to-JSON rules of
+        // [REST_NetAPI_Common]).
+        let back: FlagList = serde_json::from_value(serde_json::json!({"flag": "\\Seen"})).unwrap();
+        assert_eq!(back.len(), 1);
+        assert!(back.contains(&MetadataFlag::Seen));
+
+        // An absent `flag` key still parses to an empty list (emitted default).
+        let back: FlagList = serde_json::from_value(serde_json::json!({})).unwrap();
+        assert!(back.is_empty());
     }
 
     #[test]

@@ -7,39 +7,43 @@ use jiff::Timestamp;
 use rest_json::rest_json;
 use serde::{Deserialize, Serialize};
 
-/// IMDN information — REST-NMS §5.3.2.36.
-///
-/// `type` is the disposition type/status per RFC 5438 (e.g. "delivered",
-/// "displayed"); CPM-REST §5.3.10 defines the attribute mapping.
-#[rest_json(rename(disposition_type = "type"))]
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ImdnInfo {
-    pub disposition_type: String,
-    /// xsd:dateTimeStamp — when the IMDN was sent.
-    pub date: Timestamp,
+use super::cpm_wire;
+
+cpm_wire! {
+    rename(disposition_type = "type")
+    /// IMDN information — REST-NMS §5.3.2.36.
+    ///
+    /// `type` is the disposition type/status per RFC 5438 (e.g. "delivered",
+    /// "displayed"); CPM-REST §5.3.10 defines the attribute mapping.
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct ImdnInfo {
+        pub disposition_type: String,
+        /// xsd:dateTimeStamp — when the IMDN was sent.
+        pub date: Timestamp,
+    }
 }
 
-/// Individual IMDN — REST-NMS "Type: Imdn".
-#[rest_json]
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Imdn {
-    /// Address (sip/tel/acr URI) of the user that sent the IMDN.
-    pub original_to: String,
-    #[serde(default, deserialize_with = "super::one_or_many")]
-    pub imdn_info: Vec<ImdnInfo>,
+cpm_wire! {
+    /// Individual IMDN — REST-NMS "Type: Imdn".
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct Imdn {
+        /// Address (sip/tel/acr URI) of the user that sent the IMDN.
+        pub original_to: String,
+        pub imdn_info: Vec<ImdnInfo>,
+    }
 }
 
-/// `ImdnList` — REST-NMS §5.3.2.37.
-///
-/// JSON shape: `{"imdn": [...], "lastModSeq": ..., "resourceURL": ...}`.
-#[rest_json(default, acronyms("URL"))]
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ImdnList {
-    #[serde(deserialize_with = "super::one_or_many")]
-    pub imdn: Vec<Imdn>,
-    #[serde(deserialize_with = "super::de_u64_or_str")]
-    pub last_mod_seq: Option<u64>,
-    pub resource_url: Option<String>,
+cpm_wire! {
+    default
+    /// `ImdnList` — REST-NMS §5.3.2.37.
+    ///
+    /// JSON shape: `{"imdn": [...], "lastModSeq": ..., "resourceURL": ...}`.
+    #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct ImdnList {
+        pub imdn: Vec<Imdn>,
+        pub last_mod_seq: Option<u64>,
+        pub resource_url: Option<String>,
+    }
 }
 
 #[cfg(test)]

@@ -10,18 +10,19 @@ use rest_json::rest_json;
 use serde::{Deserialize, Serialize};
 
 use super::attribute::AttributeList;
+use super::cpm_wire;
 
 // ==== References (REST-NMS §5.3.2 "Type: FolderReferenceList"–§5.3.2 "Type: ReferenceList") ====
-/// Reference to a stored object or folder — REST-NMS §5.3.2 "Type: Reference"
-/// (JSON root element `reference`).
-#[rest_json(acronyms("URL"))]
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Reference {
-    /// The resource URL (mandatory, REST-NMS §5.3.2 "Type: Reference").
-    pub resource_url: String,
-    /// Location in the hierarchical storage.
-    #[serde(default)]
-    pub path: Option<String>,
+cpm_wire! {
+    /// Reference to a stored object or folder — REST-NMS §5.3.2 "Type: Reference"
+    /// (JSON root element `reference`).
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct Reference {
+        /// The resource URL (mandatory, REST-NMS §5.3.2 "Type: Reference").
+        pub resource_url: String,
+        /// Location in the hierarchical storage.
+        pub path: Option<String>,
+    }
 }
 
 impl Reference {
@@ -33,22 +34,24 @@ impl Reference {
     }
 }
 
-/// `FolderReferenceList` — REST-NMS §5.3.2 "Type: FolderReferenceList"
-/// (JSON shape `{"folderReference": [...]}`).
-#[rest_json(default)]
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct FolderReferenceList {
-    #[serde(deserialize_with = "super::one_or_many")]
-    pub folder_reference: Vec<Reference>,
+cpm_wire! {
+    default
+    /// `FolderReferenceList` — REST-NMS §5.3.2 "Type: FolderReferenceList"
+    /// (JSON shape `{"folderReference": [...]}`).
+    #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct FolderReferenceList {
+        pub folder_reference: Vec<Reference>,
+    }
 }
 
-/// `ObjectReferenceList` — REST-NMS §5.3.2 "Type: ObjectReferenceList"
-/// (JSON shape `{"objectReference": [...]}`).
-#[rest_json(default)]
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ObjectReferenceList {
-    #[serde(deserialize_with = "super::one_or_many")]
-    pub object_reference: Vec<Reference>,
+cpm_wire! {
+    default
+    /// `ObjectReferenceList` — REST-NMS §5.3.2 "Type: ObjectReferenceList"
+    /// (JSON shape `{"objectReference": [...]}`).
+    #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct ObjectReferenceList {
+        pub object_reference: Vec<Reference>,
+    }
 }
 
 /// `ReferenceList` — REST-NMS §5.3.2 "Type: ReferenceList" (folders and/or objects).
@@ -58,40 +61,42 @@ pub struct ReferenceList {
     pub objects: ObjectReferenceList,
 }
 
-/// `TargetSourceRef` — REST-NMS §5.3.2 "Type: TargetSourceRef", body of move/copy operations
-/// (spec §7.3.2.4/§7.3.2.5, §7.3.3.4).
-#[rest_json]
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct TargetSourceRef {
-    /// Reference to the target folder.
-    pub target_ref: Reference,
-    /// References to the source object(s)/folder(s).
-    pub source_refs: ReferenceList,
+cpm_wire! {
+    /// `TargetSourceRef` — REST-NMS §5.3.2 "Type: TargetSourceRef", body of move/copy operations
+    /// (spec §7.3.2.4/§7.3.2.5, §7.3.3.4).
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct TargetSourceRef {
+        /// Reference to the target folder.
+        pub target_ref: Reference,
+        /// References to the source object(s)/folder(s).
+        pub source_refs: ReferenceList,
+    }
 }
 
 // ==== Folder (REST-NMS §5.3.2.8) ====
-/// `Folder` — REST-NMS §5.3.2.8 "Type: Folder" (JSON root element `folder`).
-#[rest_json(default, acronyms("URL"))]
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-pub struct Folder {
-    /// Choice with `parent_folder_path` (REST-NMS §5.3.2.8).
-    pub parent_folder: Option<String>,
-    pub parent_folder_path: Option<String>,
-    /// Folder attributes; standard names in REST-NMS Appendix J ("Root",
-    /// "Name", ...), RCS names in Appendix K ("MsgCount", ...).
-    pub attributes: AttributeList,
-    pub resource_url: Option<String>,
-    pub path: Option<String>,
-    /// Folder name; MUST NOT contain "/" (U+002F), the hierarchy delimiter
-    /// (REST-NMS §5.3.2.8).
-    pub name: Option<String>,
-    /// Last mod-sequence value (strict sync, REST-NMS §5.1.4.4).
-    #[serde(deserialize_with = "super::de_u64_or_str")]
-    pub last_mod_seq: Option<u64>,
-    /// Present when more sub-folders/objects are available (REST-NMS §5.1.11).
-    pub cursor: Option<String>,
-    pub sub_folders: Option<FolderReferenceList>,
-    pub objects: Option<ObjectReferenceList>,
+cpm_wire! {
+    default
+    /// `Folder` — REST-NMS §5.3.2.8 "Type: Folder" (JSON root element `folder`).
+    #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+    pub struct Folder {
+        /// Choice with `parent_folder_path` (REST-NMS §5.3.2.8).
+        pub parent_folder: Option<String>,
+        pub parent_folder_path: Option<String>,
+        /// Folder attributes; standard names in REST-NMS Appendix J ("Root",
+        /// "Name", ...), RCS names in Appendix K ("MsgCount", ...).
+        pub attributes: AttributeList,
+        pub resource_url: Option<String>,
+        pub path: Option<String>,
+        /// Folder name; MUST NOT contain "/" (U+002F), the hierarchy delimiter
+        /// (REST-NMS §5.3.2.8).
+        pub name: Option<String>,
+        /// Last mod-sequence value (strict sync, REST-NMS §5.1.4.4).
+        pub last_mod_seq: Option<u64>,
+        /// Present when more sub-folders/objects are available (REST-NMS §5.1.11).
+        pub cursor: Option<String>,
+        pub sub_folders: Option<FolderReferenceList>,
+        pub objects: Option<ObjectReferenceList>,
+    }
 }
 
 // ==== Folder lists (REST-NMS §5.3.2 "Type: FolderList", §5.3.2 "Type: PathList") ====
@@ -101,28 +106,31 @@ pub struct FolderEnvelope {
     pub folder: Folder,
 }
 
-/// `FolderList` — REST-NMS §5.3.2 "Type: FolderList" (JSON root element `folderList`).
-#[rest_json(default)]
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-pub struct FolderList {
-    #[serde(deserialize_with = "super::one_or_many")]
-    pub folder: Vec<Folder>,
-    pub cursor: Option<String>,
+cpm_wire! {
+    default
+    /// `FolderList` — REST-NMS §5.3.2 "Type: FolderList" (JSON root element `folderList`).
+    #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+    pub struct FolderList {
+        pub folder: Vec<Folder>,
+        pub cursor: Option<String>,
+    }
 }
 
-/// `PathList` — REST-NMS §5.3.2 "Type: PathList" (JSON root element `pathList`).
-#[rest_json(default)]
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PathList {
-    #[serde(deserialize_with = "super::one_or_many")]
-    pub path: Vec<String>,
+cpm_wire! {
+    default
+    /// `PathList` — REST-NMS §5.3.2 "Type: PathList" (JSON root element `pathList`).
+    #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct PathList {
+        pub path: Vec<String>,
+    }
 }
 
-/// Root element `folderList` wrapping a [`FolderList`].
-#[rest_json]
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct FolderListEnvelope {
-    pub folder_list: FolderList,
+cpm_wire! {
+    /// Root element `folderList` wrapping a [`FolderList`].
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    pub struct FolderListEnvelope {
+        pub folder_list: FolderList,
+    }
 }
 
 // ==== Tests ====

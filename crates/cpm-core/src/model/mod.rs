@@ -131,6 +131,69 @@ macro_rules! blob_json {
 // `use super::blob_json;` instead of relying on textual scoping.
 pub(crate) use blob_json;
 
+// ---- cpm_wire! ----
+
+/// Stamps the wire policy of the model on one item: the `#[rest_json]`
+/// container policy (camelCase `rename_all` + the `URL` acronym dictionary)
+/// plus the typed `de_with` rule table of the XML-to-JSON conversions of
+/// [REST_NetAPI_Common], written once here instead of on every container.
+///
+/// Arms (the item, with its doc comments and derives, is written inside the
+/// invocation, like the other wire macros of this module):
+///
+/// - `cpm_wire! { item }` — policy without a container `default`: a field
+///   matching a rule gets its `deserialize_with` plus the `default` that a
+///   custom deserializer suppresses on absent keys;
+/// - `cpm_wire! { default item }` — forwards `default` to the container, so
+///   a matching field gets only its `deserialize_with` (the container
+///   default fills absent keys);
+/// - `cpm_wire! { rename(member = "wire") item }` — passthrough arm for the
+///   one-off per-member wire renames.
+///
+/// The rules relax parse only, never serialization: a repeated element may
+/// arrive as a bare value (`one_or_many*`), an xsd:unsignedLong / xsd:boolean
+/// as a JSON string (`de_u64_or_str` / `de_bool_or_str`). `Vec<u8>` and
+/// `Option<Vec<u8>>` are excluded (binary payloads are base64 strings, not
+/// element lists). A field with a manual `deserialize_with` keeps its exact
+/// hand-managed behavior; a manual `default` or `skip_serializing_if` only
+/// suppresses the emission of the same key. Containers whose wire name would
+/// change under the acronym dictionary (e.g. the `ParentRef` variants) stay
+/// on a manual `#[rest_json]` instead of this alias.
+macro_rules! cpm_wire {
+    // Internal arm: the one place the rule table is written. `$extra` carries
+    // the forwarded container arguments (`default`, `rename(...)`).
+    (@emit [$($extra:tt)*] $item:item) => {
+        #[rest_json(
+            acronyms("URL"),
+            de_with(
+                "Option<Vec<" => "super::one_or_many_opt",
+                "Vec<" => "super::one_or_many",
+                "BTreeSet<" => "super::one_or_many_set",
+                "Option<u64>" => "super::de_u64_or_str",
+                "Option<bool>" => "super::de_bool_or_str",
+                "!Vec<u8>",
+                "!Option<Vec<u8>>"
+            )
+            $($extra)*
+        )]
+        $item
+    };
+    (rename($($rename:tt)*) $item:item) => {
+        cpm_wire! { @emit [, rename($($rename)*)] $item }
+    };
+    (default $item:item) => {
+        cpm_wire! { @emit [, default] $item }
+    };
+    ($item:item) => {
+        cpm_wire! { @emit [] $item }
+    };
+}
+
+// Path import, so the model modules use `use super::cpm_wire;` like the
+// helpers above. The emitted `#[rest_json(...)]` attribute still resolves in
+// the invoking module, which keeps its own `use rest_json::rest_json;`.
+pub(crate) use cpm_wire;
+
 // ---- OneOrMany ----
 
 /// Visitor behind [`one_or_many`]: accepts a single element or an array.

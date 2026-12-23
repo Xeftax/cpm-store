@@ -6,26 +6,29 @@
 //! REST-NMS Appendix I "RCS Object Attributes Table"; CPM populates them per
 //! the mapping table of spec §5.3.1.2.
 
+use rest_json::rest_json;
 use serde::{Deserialize, Serialize};
 use std::ops::Deref;
 
+use super::cpm_wire;
 use super::kind::{Direction, MessageContext};
 
 // ===========================================================================
 // Attribute — REST-NMS §5.3.2.5 "Type: Attribute"
 // ===========================================================================
 
-/// Individual attribute — REST-NMS §5.3.2.5 "Type: Attribute".
-///
-/// JSON shape: `{"name": "Subject", "value": ["..."]}`. Values are unencoded
-/// Unicode strings (REST-NMS §5.3.2.5). `value` may arrive as a single string
-/// or an array (XML-to-JSON rules of [REST_NetAPI_Common]) — hence
-/// `one_or_many` directly on the field, no manual impl needed.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Attribute {
-    pub name: String,
-    #[serde(default, deserialize_with = "super::one_or_many")]
-    pub value: Vec<String>,
+cpm_wire! {
+    /// Individual attribute — REST-NMS §5.3.2.5 "Type: Attribute".
+    ///
+    /// JSON shape: `{"name": "Subject", "value": ["..."]}`. Values are unencoded
+    /// Unicode strings (REST-NMS §5.3.2.5). `value` may arrive as a single string
+    /// or an array (XML-to-JSON rules of [REST_NetAPI_Common]): the `Vec<` rule
+    /// of the `cpm_wire!` policy covers it, no manual impl needed.
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct Attribute {
+        pub name: String,
+        pub value: Vec<String>,
+    }
 }
 
 impl Attribute {
@@ -41,19 +44,20 @@ impl Attribute {
 // AttributeList — REST-NMS §5.3.2.6 "Type: AttributeList"
 // ===========================================================================
 
-/// Attribute list — REST-NMS §5.3.2.6 "Type: AttributeList".
-///
-/// JSON shape: `{"attribute": [{"name": ..., "value": [...]}, ...]}`.
-/// Attribute names within the list MUST be unique (REST-NMS §5.3.2.6).
-///
-/// Named struct (not a newtype): the serde derive alone produces the `"attribute"`
-/// key, no manual impl. `Deref<Target = Vec<Attribute>>` generates
-/// `len()/iter()/is_empty()/...` — deliberately NO `DerefMut`, so `push` cannot
-/// be exposed and violate name uniqueness (§5.3.2.6).
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct AttributeList {
-    #[serde(default, deserialize_with = "super::one_or_many")]
-    attribute: Vec<Attribute>,
+cpm_wire! {
+    /// Attribute list — REST-NMS §5.3.2.6 "Type: AttributeList".
+    ///
+    /// JSON shape: `{"attribute": [{"name": ..., "value": [...]}, ...]}`.
+    /// Attribute names within the list MUST be unique (REST-NMS §5.3.2.6).
+    ///
+    /// Named struct (not a newtype): the field name is already the wire key
+    /// (`attribute`), so the policy renames nothing. `Deref<Target = Vec<Attribute>>`
+    /// generates `len()/iter()/is_empty()/...` — deliberately NO `DerefMut`, so
+    /// `push` cannot be exposed and violate name uniqueness (§5.3.2.6).
+    #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct AttributeList {
+        attribute: Vec<Attribute>,
+    }
 }
 
 // ---------------------------------------------------------------------------

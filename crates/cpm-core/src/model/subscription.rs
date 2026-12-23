@@ -9,84 +9,92 @@
 use rest_json::rest_json;
 use serde::{Deserialize, Serialize};
 
+use super::cpm_wire;
 use super::search::SearchCriteria;
 
-/// `common:CallbackReference` — client's notification endpoint and optional
-/// callback data ([REST_NetAPI_Common]).
-#[rest_json(acronyms("URL"))]
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct CallbackReference {
-    pub notify_url: String,
-    #[serde(default)]
-    pub callback_data: Option<String>,
+// ==== Subscription and callback reference (REST-NMS §5.3.2.22) ====
+
+cpm_wire! {
+    /// `common:CallbackReference` — client's notification endpoint and optional
+    /// callback data ([REST_NetAPI_Common]).
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct CallbackReference {
+        pub notify_url: String,
+        pub callback_data: Option<String>,
+    }
 }
 
-/// `NmsSubscription` — REST-NMS §5.3.2.22 (JSON root element `nmsSubscription`).
-#[rest_json(acronyms("URL"))]
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct NmsSubscription {
-    pub callback_reference: CallbackReference,
-    /// Seconds notifications are provided for; "0"/absent = server policy.
-    pub duration: Option<u32>,
-    /// Filter on the storage changes to be notified about.
-    pub filter: Option<SearchCriteria>,
-    pub client_correlator: Option<String>,
-    pub resource_url: Option<String>,
-    /// Index of the next notification, meaningful only within this
-    /// subscription (REST-NMS §5.3.2.22).
-    #[serde(default, deserialize_with = "super::de_u64_or_str")]
-    pub index: Option<u64>,
-    /// Box-wide restart token (REST-NMS §5.1.4.3).
-    pub restart_token: Option<String>,
-    pub max_events: Option<u32>,
-    #[serde(default, deserialize_with = "super::one_or_many_opt")]
-    pub object_attribute_names: Option<Vec<String>>,
-    #[serde(default, deserialize_with = "super::de_bool_or_str")]
-    pub inline_imdn: Option<bool>,
+cpm_wire! {
+    /// `NmsSubscription` — REST-NMS §5.3.2.22 (JSON root element `nmsSubscription`).
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct NmsSubscription {
+        pub callback_reference: CallbackReference,
+        /// Seconds notifications are provided for; "0"/absent = server policy.
+        pub duration: Option<u32>,
+        /// Filter on the storage changes to be notified about.
+        pub filter: Option<SearchCriteria>,
+        pub client_correlator: Option<String>,
+        pub resource_url: Option<String>,
+        /// Index of the next notification, meaningful only within this
+        /// subscription (REST-NMS §5.3.2.22).
+        pub index: Option<u64>,
+        /// Box-wide restart token (REST-NMS §5.1.4.3).
+        pub restart_token: Option<String>,
+        pub max_events: Option<u32>,
+        pub object_attribute_names: Option<Vec<String>>,
+        pub inline_imdn: Option<bool>,
+    }
 }
 
-/// `NmsSubscriptionList` — REST-NMS §5.3.2 "Type: NmsSubscriptionList".
-#[rest_json(default, acronyms("URL"))]
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct NmsSubscriptionList {
-    #[serde(deserialize_with = "super::one_or_many")]
-    pub subscription: Vec<NmsSubscription>,
-    pub resource_url: Option<String>,
+// ==== Subscription lists and updates (REST-NMS §5.3.2 "Type: NmsSubscriptionList", §5.3.2.24) ====
+
+cpm_wire! {
+    default
+    /// `NmsSubscriptionList` — REST-NMS §5.3.2 "Type: NmsSubscriptionList".
+    #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct NmsSubscriptionList {
+        pub subscription: Vec<NmsSubscription>,
+        pub resource_url: Option<String>,
+    }
 }
 
-/// Root element `nmsSubscriptionList` wrapping an [`NmsSubscriptionList`].
-#[rest_json]
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct NmsSubscriptionListEnvelope {
-    pub nms_subscription_list: NmsSubscriptionList,
+cpm_wire! {
+    /// Root element `nmsSubscriptionList` wrapping an [`NmsSubscriptionList`].
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct NmsSubscriptionListEnvelope {
+        pub nms_subscription_list: NmsSubscriptionList,
+    }
 }
 
-/// `NmsSubscriptionUpdate` — REST-NMS §5.3.2.24: extend the duration and/or
-/// restart the notification stream from a known `restartToken`.
-#[rest_json(default)]
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct NmsSubscriptionUpdate {
-    pub duration: Option<u32>,
-    pub restart_token: Option<String>,
+cpm_wire! {
+    default
+    /// `NmsSubscriptionUpdate` — REST-NMS §5.3.2.24: extend the duration and/or
+    /// restart the notification stream from a known `restartToken`.
+    #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct NmsSubscriptionUpdate {
+        pub duration: Option<u32>,
+        pub restart_token: Option<String>,
+    }
 }
 
-/// Client-side subscription creation request (POST /subscriptions, spec
-/// §7.3.1.1): an [`NmsSubscription`] without the server-assigned fields.
-/// Setting `restart_token` on creation asks the server to replay past
-/// notifications from that point (REST-NMS §5.1.4.3).
-#[rest_json]
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SubscriptionRequest {
-    pub callback_reference: CallbackReference,
-    pub duration: Option<u32>,
-    pub filter: Option<SearchCriteria>,
-    pub client_correlator: Option<String>,
-    pub restart_token: Option<String>,
-    pub max_events: Option<u32>,
-    #[serde(default, deserialize_with = "super::one_or_many_opt")]
-    pub object_attribute_names: Option<Vec<String>>,
-    #[serde(default, deserialize_with = "super::de_bool_or_str")]
-    pub inline_imdn: Option<bool>,
+// ==== Client-side creation request (spec §7.3.1.1) ====
+
+cpm_wire! {
+    /// Client-side subscription creation request (POST /subscriptions, spec
+    /// §7.3.1.1): an [`NmsSubscription`] without the server-assigned fields.
+    /// Setting `restart_token` on creation asks the server to replay past
+    /// notifications from that point (REST-NMS §5.1.4.3).
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct SubscriptionRequest {
+        pub callback_reference: CallbackReference,
+        pub duration: Option<u32>,
+        pub filter: Option<SearchCriteria>,
+        pub client_correlator: Option<String>,
+        pub restart_token: Option<String>,
+        pub max_events: Option<u32>,
+        pub object_attribute_names: Option<Vec<String>>,
+        pub inline_imdn: Option<bool>,
+    }
 }
 
 #[cfg(test)]

@@ -46,7 +46,8 @@ Rules:
 - the **ports** (traits) live in `cpm-core::ports`; `cpm-core` depends only on
   serde/thiserror/chrono/uuid — no I/O, no `unsafe`;
 - `rest-json` is a compile-time-only proc-macro dependency of `cpm-core`
-  (`#[rest_json]` serde policy): no runtime dependency, no `unsafe`, so
+  (`#[rest_json]` serde policy, with typed `de_with` field rules): no runtime
+  dependency, no `unsafe`, so
   `cpm-core` stays pure (no I/O at runtime);
 - each **adapter** implements a port in its own crate (`cpm-nms`, `cpm-imap`);
 - no panic crosses an adapter boundary: `Result<T, CpmError>` everywhere;
@@ -58,15 +59,15 @@ Rules:
 
 ## Crates
 
-| Crate        | Role                                                                                                                                                                                                   | Type                    |
-| ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ----------------------- |
-| `cpm-core`   | NMS/CPM data model + **ports** (`StoreBackend`, `MessageStorage`, `SyncStateStore`), `CpmError`, `SyncState`, `objectId ↔ local id` mapping.                                                           | domain, pure            |
-| `cpm-msg`    | `MessageCodec` port + CPIM implementation (`message/CPIM`, RFC 3862) / MIME multipart; payload ↔ integrator conversation mapping.                                                                      | codec                   |
-| `cpm-nms`    | **REST adapter**: implements `StoreBackend` over REST_NetAPI_NMS (auth, boxes, folders, object CRUD/bulk/payload/flags, subscriptions, notifications, strict sync). `http.rs` centralizes all HTTP.    | inbound adapter (V1)    |
-| `cpm-imap`   | **IMAP adapter**: implements `StoreBackend` over `OMA-TS-CPM_Message_Store-V2_2` (created in phase 7).                                                                                                 | inbound adapter (ph. 7) |
-| `cpm-client` | **Binding-agnostic** sync engine: first-time + steady-state (strict sync §6.3), orchestrates `StoreBackend` + `MessageStorage` + `SyncStateStore` + `MessageCodec`. Stores nothing.                    | orchestration           |
-| `cpm-ffi`    | **Outbound C adapter**: C API for liblinphone (cbindgen, `cdylib`/`staticlib`), vtable of the host ports, global tokio runtime (`OnceLock`), `catch_unwind` at the boundary. Only crate with `unsafe`. | outbound adapter        |
-| `rest-json`  | In-workspace proc-macro `#[rest_json]`: container-level serde policy for the REST/JSON wire (emits plain `#[serde(...)]`; acronyms, renames, skip-on-None). Compile-time only.                         | macro (compile-time)    |
+| Crate        | Role                                                                                                                                                                                                        | Type                    |
+| ------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------- |
+| `cpm-core`   | NMS/CPM data model + **ports** (`StoreBackend`, `MessageStorage`, `SyncStateStore`), `CpmError`, `SyncState`, `objectId ↔ local id` mapping.                                                                | domain, pure            |
+| `cpm-msg`    | `MessageCodec` port + CPIM implementation (`message/CPIM`, RFC 3862) / MIME multipart; payload ↔ integrator conversation mapping.                                                                           | codec                   |
+| `cpm-nms`    | **REST adapter**: implements `StoreBackend` over REST_NetAPI_NMS (auth, boxes, folders, object CRUD/bulk/payload/flags, subscriptions, notifications, strict sync). `http.rs` centralizes all HTTP.         | inbound adapter (V1)    |
+| `cpm-imap`   | **IMAP adapter**: implements `StoreBackend` over `OMA-TS-CPM_Message_Store-V2_2` (created in phase 7).                                                                                                      | inbound adapter (ph. 7) |
+| `cpm-client` | **Binding-agnostic** sync engine: first-time + steady-state (strict sync §6.3), orchestrates `StoreBackend` + `MessageStorage` + `SyncStateStore` + `MessageCodec`. Stores nothing.                         | orchestration           |
+| `cpm-ffi`    | **Outbound C adapter**: C API for liblinphone (cbindgen, `cdylib`/`staticlib`), vtable of the host ports, global tokio runtime (`OnceLock`), `catch_unwind` at the boundary. Only crate with `unsafe`.      | outbound adapter        |
+| `rest-json`  | In-workspace proc-macro `#[rest_json]`: container-level serde policy for the REST/JSON wire (emits plain `#[serde(...)]`; acronyms, renames, skip-on-None, typed `de_with` field rules). Compile-time only. | macro (compile-time)    |
 
 ## Decisions (ADR)
 
@@ -88,7 +89,8 @@ Rules:
   `[workspace.dependencies]`, MSRV 1.85, edition 2024.
   Compile-time exception: `rest-json` (proc-macro `#[rest_json]`, the container
   serde policy of the REST/JSON wire — camelCase `rename_all` + acronyms +
-  skip-on-None, emitted as plain `#[serde(...)]` attributes). `syn`/`quote`/
+  skip-on-None + typed `de_with` field rules, emitted as plain `#[serde(...)]`
+  attributes). `syn`/`quote`/
   `proc-macro2` are already in the lockfile via `serde_derive`: no new crate
   enters the dependency graph (cargo-deny/MSRV unchanged).
 - **D5 — FFI in C via cbindgen** (`cdylib` + `staticlib`). **The FFI contract must

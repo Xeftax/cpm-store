@@ -331,6 +331,23 @@ fn parse_rest_json(attr: &Attribute) -> ContainerAttrs {
             if meta.input.peek(syn::Token![=]) {
                 let _: LitStr = meta.value()?.parse()?;
             }
+        } else if meta.path.is_ident("de_with") {
+            // Typed field rules: consumed so the argument is not mistaken for
+            // an unknown forwarded one, but folded into nothing — this rule
+            // only tracks container-level keys.
+            let content;
+            syn::parenthesized!(content in meta.input);
+            let _ = content.parse_terminated(
+                |input: syn::parse::ParseStream| -> syn::Result<()> {
+                    let _: LitStr = input.parse()?;
+                    if input.peek(syn::Token![=>]) {
+                        let _: syn::Token![=>] = input.parse()?;
+                        let _: LitStr = input.parse()?;
+                    }
+                    Ok(())
+                },
+                syn::Token![,],
+            )?;
         } else if meta.input.peek(syn::Token![=]) {
             let _: syn::Expr = meta.input.parse()?;
         }
