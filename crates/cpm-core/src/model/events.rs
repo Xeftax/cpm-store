@@ -16,145 +16,150 @@ use rest_json::rest_json;
 use serde::{Deserialize, Serialize};
 
 use super::attribute::AttributeList;
+use super::cpm_wire;
 use super::flags::FlagList;
 use super::imdn::ImdnList;
 
 // ==== Event types (REST-NMS §5.3.2 "Type: NmsEvent"–§5.3.2 "Type: ResetBox") ====
-/// `Link` — `common:Link` ([REST_NetAPI_Common]); `rel` values "folder" and
-/// "nmsSubscription" are defined by REST-NMS §5.3.4.
-#[rest_json]
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Link {
-    pub href: String,
-    #[serde(default)]
-    pub rel: Option<String>,
+cpm_wire! {
+    /// `Link` — `common:Link` ([REST_NetAPI_Common]); `rel` values "folder" and
+    /// "nmsSubscription" are defined by REST-NMS §5.3.4.
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct Link {
+        pub href: String,
+        pub rel: Option<String>,
+    }
 }
 
 // ==== Wire bricks of the change events (REST-NMS §5.3.2.27–§5.3.2.30) ====
-/// `resourceURL` + `lastModSeq`, the two elements REST-NMS §5.3.2.27
-/// `DeletedObject`, §5.3.2.28 `DeletedFolder`, §5.3.2.29 `ChangedObject` and
-/// §5.3.2.30 `ChangedFolder` define identically. Written once here and
-/// composed into each payload instead of being re-stamped.
-///
-/// - `resourceURL` (xsd:anyURI, mandatory): URL of the changed resource;
-/// - `lastModSeq` (xsd:unsignedLong, optional): last mod-sequence value
-///   associated with the resource, i.e. the ordering key of REST-NMS §5.1.4.4
-///   (a server supporting strict synchronization MUST provide it).
-///
-/// The wire policy lives on this struct (`#[rest_json(acronyms("URL"))]`, the
-/// `de_u64_or_str` relaxation of the extracted examples), so it applies to
-/// every payload that flattens it.
-#[rest_json(acronyms("URL"))]
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ChangeCore {
-    /// URL of the changed, deleted or expired resource (`resourceURL`,
-    /// mandatory in §5.3.2.27–§5.3.2.30).
-    pub resource_url: String,
-    /// Last mod-sequence value of the resource (`lastModSeq`, optional in
-    /// §5.3.2.27–§5.3.2.30), the ordering key of REST-NMS §5.1.4.4.
-    #[serde(default, deserialize_with = "super::de_u64_or_str")]
-    pub last_mod_seq: Option<u64>,
+cpm_wire! {
+    /// `resourceURL` + `lastModSeq`, the two elements REST-NMS §5.3.2.27
+    /// `DeletedObject`, §5.3.2.28 `DeletedFolder`, §5.3.2.29 `ChangedObject` and
+    /// §5.3.2.30 `ChangedFolder` define identically. Written once here and
+    /// composed into each payload instead of being re-stamped.
+    ///
+    /// - `resourceURL` (xsd:anyURI, mandatory): URL of the changed resource;
+    /// - `lastModSeq` (xsd:unsignedLong, optional): last mod-sequence value
+    ///   associated with the resource, i.e. the ordering key of REST-NMS §5.1.4.4
+    ///   (a server supporting strict synchronization MUST provide it).
+    ///
+    /// The wire policy lives on this struct (the `cpm_wire!` alias: `URL`
+    /// acronym + the `de_u64_or_str` rule of the extracted examples), so it
+    /// applies to every payload that flattens it.
+    #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct ChangeCore {
+        /// URL of the changed, deleted or expired resource (`resourceURL`,
+        /// mandatory in §5.3.2.27–§5.3.2.30).
+        pub resource_url: String,
+        /// Last mod-sequence value of the resource (`lastModSeq`, optional in
+        /// §5.3.2.27–§5.3.2.30), the ordering key of REST-NMS §5.1.4.4.
+        pub last_mod_seq: Option<u64>,
+    }
 }
 
-/// `attributes` + `correlationId` + `correlationTag`, the object-level elements
-/// REST-NMS §5.3.2.27 `DeletedObject` and §5.3.2.29 `ChangedObject` define
-/// identically: the delta between the stored object and the notification.
-///
-/// All three are optional in both sections, hence `Option` + `#[serde(default)]`
-/// (a flatten member is only satisfied by a `default` when the key is absent).
-#[rest_json]
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ObjectDelta {
-    /// NMS attributes of the object (`attributes`, REST-NMS §5.3.2.6).
-    #[serde(default)]
-    pub attributes: Option<AttributeList>,
-    /// Correlation identifier of the change (`correlationId`, optional in
-    /// §5.3.2.27/§5.3.2.29).
-    #[serde(default)]
-    pub correlation_id: Option<String>,
-    /// Correlation tag of the change (`correlationTag`, optional in
-    /// §5.3.2.27/§5.3.2.29).
-    #[serde(default)]
-    pub correlation_tag: Option<String>,
+cpm_wire! {
+    /// `attributes` + `correlationId` + `correlationTag`, the object-level elements
+    /// REST-NMS §5.3.2.27 `DeletedObject` and §5.3.2.29 `ChangedObject` define
+    /// identically: the delta between the stored object and the notification.
+    ///
+    /// All three are optional in both sections, hence `Option`: an absent key
+    /// parses to `None` implicitly (serde 1.0.229), even under `flatten`; a
+    /// `de_with` rule emits its own `default` when the container has none.
+    #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct ObjectDelta {
+        /// NMS attributes of the object (`attributes`, REST-NMS §5.3.2.6).
+        pub attributes: Option<AttributeList>,
+        /// Correlation identifier of the change (`correlationId`, optional in
+        /// §5.3.2.27/§5.3.2.29).
+        pub correlation_id: Option<String>,
+        /// Correlation tag of the change (`correlationTag`, optional in
+        /// §5.3.2.27/§5.3.2.29).
+        pub correlation_tag: Option<String>,
+    }
 }
 
-/// `parentFolder` — the single element REST-NMS §5.3.2.29 `ChangedObject` and
-/// §5.3.2.30 `ChangedFolder` define identically: the URL (xsd:anyURI,
-/// mandatory) of the parent folder of the changed resource.
-#[rest_json]
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ParentFolder {
-    /// URL of the parent folder (`parentFolder`, mandatory in §5.3.2.29/§5.3.2.30).
-    pub parent_folder: String,
+cpm_wire! {
+    /// `parentFolder` — the single element REST-NMS §5.3.2.29 `ChangedObject` and
+    /// §5.3.2.30 `ChangedFolder` define identically: the URL (xsd:anyURI,
+    /// mandatory) of the parent folder of the changed resource.
+    #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct ParentFolder {
+        /// URL of the parent folder (`parentFolder`, mandatory in §5.3.2.29/§5.3.2.30).
+        pub parent_folder: String,
+    }
 }
 
 // ==== Change events (REST-NMS §5.3.2.27–§5.3.2.30) ====
-/// An object that has been deleted or expired — REST-NMS §5.3.2.27.
-///
-/// Composed of [`ChangeCore`] and [`ObjectDelta`], both flattened: the JSON is
-/// one flat object (`resourceURL`, `lastModSeq`, `attributes`, `correlationId`,
-/// `correlationTag`), never `{"core": ...}` / `{"delta": ...}`.
-#[rest_json(acronyms("URL"))]
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct DeletedObject {
-    /// Elements shared by the four change events (REST-NMS §5.3.2.27–§5.3.2.30).
-    #[serde(flatten)]
-    pub core: ChangeCore,
-    /// Object-level change elements (REST-NMS §5.3.2.27/§5.3.2.29).
-    #[serde(flatten)]
-    pub delta: ObjectDelta,
+cpm_wire! {
+    /// An object that has been deleted or expired — REST-NMS §5.3.2.27.
+    ///
+    /// Composed of [`ChangeCore`] and [`ObjectDelta`], both flattened: the JSON is
+    /// one flat object (`resourceURL`, `lastModSeq`, `attributes`, `correlationId`,
+    /// `correlationTag`), never `{"core": ...}` / `{"delta": ...}`.
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct DeletedObject {
+        /// Elements shared by the four change events (REST-NMS §5.3.2.27–§5.3.2.30).
+        #[serde(flatten)]
+        pub core: ChangeCore,
+        /// Object-level change elements (REST-NMS §5.3.2.27/§5.3.2.29).
+        #[serde(flatten)]
+        pub delta: ObjectDelta,
+    }
 }
 
-/// A folder that has been deleted or expired — REST-NMS §5.3.2.28.
-///
-/// Composed of [`ChangeCore`] only, flattened: `{"resourceURL": ..., "lastModSeq": ...}`.
-#[rest_json(acronyms("URL"))]
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct DeletedFolder {
-    /// Elements shared by the four change events (REST-NMS §5.3.2.27–§5.3.2.30).
-    #[serde(flatten)]
-    pub core: ChangeCore,
+cpm_wire! {
+    /// A folder that has been deleted or expired — REST-NMS §5.3.2.28.
+    ///
+    /// Composed of [`ChangeCore`] only, flattened: `{"resourceURL": ..., "lastModSeq": ...}`.
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct DeletedFolder {
+        /// Elements shared by the four change events (REST-NMS §5.3.2.27–§5.3.2.30).
+        #[serde(flatten)]
+        pub core: ChangeCore,
+    }
 }
 
-/// A new or changed object — REST-NMS §5.3.2.29. Object creation is reported
-/// with a `changedObject` event (REST-NMS §5.3.2 "Type: NmsEvent").
-///
-/// Composed of [`ChangeCore`], [`ObjectDelta`] and [`ParentFolder`], all
-/// flattened, plus the payload's own `flags` and `imdns`: the JSON is one flat
-/// object, with no `core` / `delta` / `folder` key.
-#[rest_json(acronyms("URL"))]
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ChangedObject {
-    /// Elements shared by the four change events (REST-NMS §5.3.2.27–§5.3.2.30).
-    #[serde(flatten)]
-    pub core: ChangeCore,
-    /// Object-level change elements (REST-NMS §5.3.2.27/§5.3.2.29).
-    #[serde(flatten)]
-    pub delta: ObjectDelta,
-    /// Parent folder of the changed object (REST-NMS §5.3.2.29/§5.3.2.30).
-    #[serde(flatten)]
-    pub folder: ParentFolder,
-    /// Flags of the object (REST-NMS §5.3.2.4), mandatory in §5.3.2.29.
-    pub flags: FlagList,
-    /// IMDNs attached to the object (REST-NMS §5.3.2.37), optional in §5.3.2.29.
-    pub imdns: Option<ImdnList>,
+cpm_wire! {
+    /// A new or changed object — REST-NMS §5.3.2.29. Object creation is reported
+    /// with a `changedObject` event (REST-NMS §5.3.2 "Type: NmsEvent").
+    ///
+    /// Composed of [`ChangeCore`], [`ObjectDelta`] and [`ParentFolder`], all
+    /// flattened, plus the payload's own `flags` and `imdns`: the JSON is one flat
+    /// object, with no `core` / `delta` / `folder` key.
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct ChangedObject {
+        /// Elements shared by the four change events (REST-NMS §5.3.2.27–§5.3.2.30).
+        #[serde(flatten)]
+        pub core: ChangeCore,
+        /// Object-level change elements (REST-NMS §5.3.2.27/§5.3.2.29).
+        #[serde(flatten)]
+        pub delta: ObjectDelta,
+        /// Parent folder of the changed object (REST-NMS §5.3.2.29/§5.3.2.30).
+        #[serde(flatten)]
+        pub folder: ParentFolder,
+        /// Flags of the object (REST-NMS §5.3.2.4), mandatory in §5.3.2.29.
+        pub flags: FlagList,
+        /// IMDNs attached to the object (REST-NMS §5.3.2.37), optional in §5.3.2.29.
+        pub imdns: Option<ImdnList>,
+    }
 }
 
-/// A new or changed folder — REST-NMS §5.3.2.30.
-///
-/// Composed of [`ChangeCore`] and [`ParentFolder`], both flattened, plus the
-/// payload's own `name`: the JSON is one flat object, with no `core` / `folder` key.
-#[rest_json(acronyms("URL"))]
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ChangedFolder {
-    /// Elements shared by the four change events (REST-NMS §5.3.2.27–§5.3.2.30).
-    #[serde(flatten)]
-    pub core: ChangeCore,
-    /// Parent folder of the changed folder (REST-NMS §5.3.2.29/§5.3.2.30).
-    #[serde(flatten)]
-    pub folder: ParentFolder,
-    /// Display name of the folder (`name`, mandatory in §5.3.2.30).
-    pub name: String,
+cpm_wire! {
+    /// A new or changed folder — REST-NMS §5.3.2.30.
+    ///
+    /// Composed of [`ChangeCore`] and [`ParentFolder`], both flattened, plus the
+    /// payload's own `name`: the JSON is one flat object, with no `core` / `folder` key.
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct ChangedFolder {
+        /// Elements shared by the four change events (REST-NMS §5.3.2.27–§5.3.2.30).
+        #[serde(flatten)]
+        pub core: ChangeCore,
+        /// Parent folder of the changed folder (REST-NMS §5.3.2.29/§5.3.2.30).
+        #[serde(flatten)]
+        pub folder: ParentFolder,
+        /// Display name of the folder (`name`, mandatory in §5.3.2.30).
+        pub name: String,
+    }
 }
 
 /// Box reset — REST-NMS §5.3.2 "Type: ResetBox" (empty type; the client MUST re-run a
@@ -162,43 +167,45 @@ pub struct ChangedFolder {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ResetBox;
 
-/// `NmsEvent` — REST-NMS §5.3.2 "Type: NmsEvent". XSD "choice": exactly one variant.
-/// Serialized as an externally tagged object, e.g. `{"changedObject": {...}}`.
-#[rest_json]
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub enum NmsEvent {
-    DeletedObject(DeletedObject),
-    DeletedFolder(DeletedFolder),
-    ExpiredObject(DeletedObject),
-    ExpiredFolder(DeletedFolder),
-    ChangedObject(ChangedObject),
-    ChangedFolder(ChangedFolder),
-    ResetBox(ResetBox),
+cpm_wire! {
+    /// `NmsEvent` — REST-NMS §5.3.2 "Type: NmsEvent". XSD "choice": exactly one variant.
+    /// Serialized as an externally tagged object, e.g. `{"changedObject": {...}}`.
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    pub enum NmsEvent {
+        DeletedObject(DeletedObject),
+        DeletedFolder(DeletedFolder),
+        ExpiredObject(DeletedObject),
+        ExpiredFolder(DeletedFolder),
+        ChangedObject(ChangedObject),
+        ChangedFolder(ChangedFolder),
+        ResetBox(ResetBox),
+    }
 }
 
 // ==== Event list (REST-NMS §5.3.2 "Type: NmsEventList") ====
-/// `NmsEventList` — REST-NMS §5.3.2 "Type: NmsEventList" (JSON root element `nmsEventList`),
-/// body of notification requests (spec §7.3.1.2).
-#[rest_json(default)]
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct NmsEventList {
-    #[serde(deserialize_with = "super::one_or_many")]
-    pub nms_event: Vec<NmsEvent>,
-    pub callback_data: Option<String>,
-    /// Index of this notification list in the subscription (REST-NMS §5.1.4.5).
-    #[serde(deserialize_with = "super::de_u64_or_str")]
-    pub index: Option<u64>,
-    /// Restart token representing the point after the notified change(s)
-    /// (REST-NMS §5.1.4.3).
-    pub restart_token: Option<String>,
-    pub link: Option<Vec<Link>>,
+cpm_wire! {
+    default
+    /// `NmsEventList` — REST-NMS §5.3.2 "Type: NmsEventList" (JSON root element `nmsEventList`),
+    /// body of notification requests (spec §7.3.1.2).
+    #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct NmsEventList {
+        pub nms_event: Vec<NmsEvent>,
+        pub callback_data: Option<String>,
+        /// Index of this notification list in the subscription (REST-NMS §5.1.4.5).
+        pub index: Option<u64>,
+        /// Restart token representing the point after the notified change(s)
+        /// (REST-NMS §5.1.4.3).
+        pub restart_token: Option<String>,
+        pub link: Option<Vec<Link>>,
+    }
 }
 
-/// Root element `nmsEventList` wrapping an [`NmsEventList`].
-#[rest_json]
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct NmsEventListEnvelope {
-    pub nms_event_list: NmsEventList,
+cpm_wire! {
+    /// Root element `nmsEventList` wrapping an [`NmsEventList`].
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct NmsEventListEnvelope {
+        pub nms_event_list: NmsEventList,
+    }
 }
 
 // ==== Tests ====
@@ -385,8 +392,8 @@ mod tests {
 
     #[test]
     fn optional_payload_elements_are_still_omitted() {
-        // The `#[rest_json]` policy of a composed payload: an element the spec
-        // marks optional (REST-NMS §5.3.2.27/§5.3.2.29) is omitted when `None`,
+        // The wire policy of a composed payload: an element the spec marks
+        // optional (REST-NMS §5.3.2.27/§5.3.2.29) is omitted when `None`,
         // never written as `null`.
         assert_flat_and_round_trips(
             DeletedObject {
@@ -418,5 +425,43 @@ mod tests {
                 "flags": {"flag": []}
             }),
         );
+    }
+
+    #[test]
+    fn event_list_link_accepts_a_bare_element() {
+        // The `Option<Vec<` rule of the `cpm_wire!` policy: a repeated element
+        // may arrive as one bare object instead of an array (XML-to-JSON rules
+        // of [REST_NetAPI_Common]).
+        let list: NmsEventList = serde_json::from_value(serde_json::json!({
+            "nmsEvent": [],
+            "link": {"href": "http://s/folders/f1", "rel": "folder"}
+        }))
+        .unwrap();
+        let links = list.link.unwrap();
+        assert_eq!(links.len(), 1);
+        assert_eq!(links[0].href, "http://s/folders/f1");
+        assert_eq!(links[0].rel.as_deref(), Some("folder"));
+
+        // An absent `link` key still parses to `None` (container default).
+        let list: NmsEventList = serde_json::from_value(serde_json::json!({
+            "nmsEvent": []
+        }))
+        .unwrap();
+        assert!(list.link.is_none());
+    }
+
+    #[test]
+    fn flattened_delta_absent_keys_parse_to_none() {
+        // The `Option` fields of the flattened `ObjectDelta` brick need no
+        // field-level `default`: serde 1.0.229 parses an absent key to `None`
+        // implicitly, even under `flatten`.
+        let deleted: DeletedObject = serde_json::from_value(serde_json::json!({
+            "resourceURL": "http://s/objects/o3"
+        }))
+        .unwrap();
+        assert_eq!(deleted.delta, ObjectDelta::default());
+        assert!(deleted.delta.attributes.is_none());
+        assert!(deleted.delta.correlation_id.is_none());
+        assert!(deleted.delta.correlation_tag.is_none());
     }
 }

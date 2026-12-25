@@ -10,6 +10,7 @@ use rest_json::rest_json;
 use serde::{Deserialize, Serialize};
 
 use super::attribute::AttributeList;
+use super::cpm_wire;
 use super::flags::FlagList;
 use super::imdn::ImdnList;
 use super::mapping::ObjectId;
@@ -18,6 +19,11 @@ use super::mapping::ObjectId;
 /// How the parent folder of an object/folder is referenced in a request:
 /// XSD "choice" of `parentFolder` (resource URL) or `parentFolderPath`
 /// (hierarchical path) — REST-NMS §5.3.2.1.
+// Kept on a manual `#[rest_json]` instead of the `cpm_wire!` alias on purpose:
+// the alias always emits the `URL` acronym dictionary, and the acronym-aware
+// word split of the variant `FolderUrl` (`["folder", "url"]`) would rename its
+// wire key from `folderUrl` to `folderURL` — a breaking change on a public
+// type. Its fields match no `de_with` rule, so the alias would add nothing.
 #[rest_json]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ParentRef {
@@ -26,68 +32,73 @@ pub enum ParentRef {
 }
 
 // ==== Payload parts (REST-NMS §5.3.2.7) ====
-/// Information about an individual payload part — REST-NMS §5.3.2.7
-/// "Type: PayloadPartInfo".
-#[rest_json(default)]
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-pub struct PayloadPartInfo {
-    /// Link to the stored content (`.../payloadParts/{id}` or external CDN).
-    pub href: String,
-    /// MIME content type of the stored content.
-    pub content_type: String,
-    #[serde(deserialize_with = "super::de_u64_or_str")]
-    pub size: Option<u64>,
-    /// Content-ID of the part ([RFC2045], without angle brackets), used by
-    /// `cid:` URLs ([RFC2392]).
-    pub content_id: Option<String>,
-    pub content_location: Option<String>,
-    /// Content-Disposition ([RFC2183]), unfolded.
-    pub content_disposition: Option<String>,
-    /// File-Icon: a Content-ID URL pointing to a thumbnail payload part
-    /// ([RFC5547]).
-    pub file_icon: Option<String>,
-    /// Beyond this date the `href` of externally referenced content is no
-    /// longer valid.
-    pub href_expiry: Option<Timestamp>,
+cpm_wire! {
+    default
+    /// Information about an individual payload part — REST-NMS §5.3.2.7
+    /// "Type: PayloadPartInfo".
+    #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+    pub struct PayloadPartInfo {
+        /// Link to the stored content (`.../payloadParts/{id}` or external CDN).
+        pub href: String,
+        /// MIME content type of the stored content.
+        pub content_type: String,
+        pub size: Option<u64>,
+        /// Content-ID of the part ([RFC2045], without angle brackets), used by
+        /// `cid:` URLs ([RFC2392]).
+        pub content_id: Option<String>,
+        pub content_location: Option<String>,
+        /// Content-Disposition ([RFC2183]), unfolded.
+        pub content_disposition: Option<String>,
+        /// File-Icon: a Content-ID URL pointing to a thumbnail payload part
+        /// ([RFC5547]).
+        pub file_icon: Option<String>,
+        /// Beyond this date the `href` of externally referenced content is no
+        /// longer valid.
+        pub href_expiry: Option<Timestamp>,
+    }
 }
 
 // ==== NmsObject (REST-NMS §5.3.2.1) ====
-/// `NmsObject` — REST-NMS §5.3.2.1 "Type: Object" (JSON root element `object`).
-///
-/// The CPM message object adds no field of its own over the NMS object: its
-/// metadata is carried by `attributes` (mapping table of spec §5.3.1.2) and
-/// its payload by `payloadPart` / `payloadURL` (spec §5.3.1, annex C).
-#[rest_json(default, acronyms("URL"))]
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-pub struct NmsObject {
-    /// Choice with `parent_folder_path` (REST-NMS §5.3.2.1). The server MUST
-    /// include it in responses.
-    pub parent_folder: Option<String>,
-    /// Choice with `parent_folder` (REST-NMS §5.3.2.1). The server MUST NOT
-    /// include it in responses.
-    pub parent_folder_path: Option<String>,
-    /// Attributes associated with the object (REST-NMS §5.3.2.1/§5.3.2.6).
-    pub attributes: AttributeList,
-    /// Flags associated with the object (spec §5.6).
-    pub flags: FlagList,
-    pub imdns: Option<ImdnList>,
-    /// Self-referring URL; MUST be included in responses and notifications.
-    pub resource_url: Option<String>,
-    /// Location of the object in the hierarchical storage (REST-NMS §5.1.1).
-    pub path: Option<String>,
-    /// Location of the entire payload; present iff the object is non-empty
-    /// (REST-NMS §5.3.2.1).
-    pub payload_url: Option<String>,
-    /// Individual payload parts; omitted when the object is empty.
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub payload_part: Vec<PayloadPartInfo>,
-    /// Last mod-sequence value (strict sync, REST-NMS §5.1.4.4; spec §5.4).
-    #[serde(deserialize_with = "super::de_u64_or_str")]
-    pub last_mod_seq: Option<u64>,
-    /// Correlation ID (REST-NMS §5.1.13.2).
-    pub correlation_id: Option<String>,
-    /// Correlation tag (REST-NMS §5.1.13.3).
-    pub correlation_tag: Option<String>,
+cpm_wire! {
+    default
+    /// `NmsObject` — REST-NMS §5.3.2.1 "Type: Object" (JSON root element `object`).
+    ///
+    /// The CPM message object adds no field of its own over the NMS object: its
+    /// metadata is carried by `attributes` (mapping table of spec §5.3.1.2) and
+    /// its payload by `payloadPart` / `payloadURL` (spec §5.3.1, annex C).
+    #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+    pub struct NmsObject {
+        /// Choice with `parent_folder_path` (REST-NMS §5.3.2.1). The server MUST
+        /// include it in responses.
+        pub parent_folder: Option<String>,
+        /// Choice with `parent_folder` (REST-NMS §5.3.2.1). The server MUST NOT
+        /// include it in responses.
+        pub parent_folder_path: Option<String>,
+        /// Attributes associated with the object (REST-NMS §5.3.2.1/§5.3.2.6).
+        pub attributes: AttributeList,
+        /// Flags associated with the object (spec §5.6).
+        pub flags: FlagList,
+        pub imdns: Option<ImdnList>,
+        /// Self-referring URL; MUST be included in responses and notifications.
+        pub resource_url: Option<String>,
+        /// Location of the object in the hierarchical storage (REST-NMS §5.1.1).
+        pub path: Option<String>,
+        /// Location of the entire payload; present iff the object is non-empty
+        /// (REST-NMS §5.3.2.1).
+        pub payload_url: Option<String>,
+        /// Individual payload parts; omitted when the object is empty.
+        // Manual `skip_serializing_if` kept on purpose: it blocks nothing, so
+        // the `Vec<` rule of the alias still adds its `deserialize_with` (a
+        // bare `payloadPart` element is accepted on parse).
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        pub payload_part: Vec<PayloadPartInfo>,
+        /// Last mod-sequence value (strict sync, REST-NMS §5.1.4.4; spec §5.4).
+        pub last_mod_seq: Option<u64>,
+        /// Correlation ID (REST-NMS §5.1.13.2).
+        pub correlation_id: Option<String>,
+        /// Correlation tag (REST-NMS §5.1.13.3).
+        pub correlation_tag: Option<String>,
+    }
 }
 
 impl NmsObject {
@@ -113,23 +124,25 @@ pub struct ObjectEnvelope {
     pub object: NmsObject,
 }
 
-/// `ObjectList` — REST-NMS §5.3.2 "Type: ObjectList" (JSON root element `objectList`).
-#[rest_json(default)]
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-pub struct ObjectList {
-    #[serde(deserialize_with = "super::one_or_many")]
-    pub object: Vec<NmsObject>,
-    /// Present when more objects are available (REST-NMS §5.1.11).
-    pub cursor: Option<String>,
-    /// Returned in response to a CreatedObjects search (REST-NMS §5.3.2 "Type: ObjectList").
-    pub creation_cursor: Option<String>,
+cpm_wire! {
+    default
+    /// `ObjectList` — REST-NMS §5.3.2 "Type: ObjectList" (JSON root element `objectList`).
+    #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+    pub struct ObjectList {
+        pub object: Vec<NmsObject>,
+        /// Present when more objects are available (REST-NMS §5.1.11).
+        pub cursor: Option<String>,
+        /// Returned in response to a CreatedObjects search (REST-NMS §5.3.2 "Type: ObjectList").
+        pub creation_cursor: Option<String>,
+    }
 }
 
-/// Root element `objectList` wrapping an [`ObjectList`].
-#[rest_json]
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct ObjectListEnvelope {
-    pub object_list: ObjectList,
+cpm_wire! {
+    /// Root element `objectList` wrapping an [`ObjectList`].
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    pub struct ObjectListEnvelope {
+        pub object_list: ObjectList,
+    }
 }
 
 // ==== Client-side draft / update (spec §7.3.3) ====
@@ -222,5 +235,29 @@ mod tests {
         let v1 = serde_json::to_value(&env).unwrap();
         let env2: ObjectEnvelope = serde_json::from_value(v1.clone()).unwrap();
         assert_eq!(serde_json::to_value(&env2).unwrap(), v1);
+    }
+
+    #[test]
+    fn payload_part_accepts_a_bare_element() {
+        // The `Vec<` rule of the `cpm_wire!` policy adds its `deserialize_with`
+        // next to the manual `skip_serializing_if`: a repeated element may
+        // arrive as one bare object instead of an array (XML-to-JSON rules of
+        // [REST_NetAPI_Common]).
+        let obj: NmsObject = serde_json::from_value(serde_json::json!({
+            "payloadPart": {
+                "contentType": "text/plain",
+                "href": "http://s/objects/o1/payloadParts/blob1"
+            }
+        }))
+        .unwrap();
+        assert_eq!(obj.payload_part.len(), 1);
+        assert_eq!(obj.payload_part[0].content_type, "text/plain");
+
+        // An absent `payloadPart` key still parses to an empty list
+        // (container default), and an empty list is not serialized.
+        let obj: NmsObject = serde_json::from_value(serde_json::json!({})).unwrap();
+        assert!(obj.payload_part.is_empty());
+        let wire = serde_json::to_value(&obj).unwrap();
+        assert!(wire.get("payloadPart").is_none());
     }
 }

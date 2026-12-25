@@ -18,6 +18,12 @@ use super::blob_json;
 /// Serializable synchronization state (strict sync, spec §6.3.2).
 ///
 /// JSON field names are camelCase per the [REST_NetAPI_Common] conventions.
+// Opt-out of the `cpm_wire!` alias on purpose: this struct is the blob the
+// host persists under one key (ADR D3), not a REST wire type, so the typed
+// `de_with` relaxations of the XML-to-JSON conversions must not apply — in
+// particular `last_mod_seq` stays a plain `Option<u64>` (a string form would
+// be accepted nowhere else). Only the container policy (camelCase +
+// container `default`) is kept, hand-written.
 #[rest_json(default)]
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SyncState {

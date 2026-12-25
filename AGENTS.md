@@ -72,7 +72,9 @@ cpm-ffi → cpm-client → { cpm-nms | cpm-imap (phase 7) } → cpm-core ports
 - `rest-json` is a compile-time-only proc-macro crate (`#[rest_json(...)]`):
   the container-level serde policy for the REST/JSON wire format (camelCase
   `rename_all` + acronym dictionary like `resourceURL` + per-member renames +
-  skip-on-`None`), emitted as plain `#[serde(...)]` attributes. It must sit
+  skip-on-`None` + typed `de_with` field rules for the XML-to-JSON
+  string-or-array and stringified-number/boolean forms), emitted as plain
+  `#[serde(...)]` attributes. It must sit
   above `#[derive(...)]`. It adds no runtime dependency and no `unsafe`, so
   `cpm-core` stays pure;
 - Errors: `thiserror`. Never `unwrap`/`expect` outside tests.
